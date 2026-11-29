@@ -217,7 +217,7 @@ touch -t 202601010000 "$TRANSCRIPT"
 echo "- **2026-11-10 10:00** — repo: \`e2e-repo\` — cwd: \`/tmp/e2e-repo\` — session: \`e2e\` — transcript: \`${TRANSCRIPT}\`" \
   > "${VAULT_ROOT}/_inbox/agent/session-summaries.md"
 KNOW_BEFORE=$(find "${VAULT_ROOT}/04_Knowledge" -type f | sort | xargs shasum | shasum)
-HOME="$DISTILL_HOME" VAULT_ENGINE="$ENGINE_BIN" \
+HOME="$DISTILL_HOME" VAULT_ENGINE="$ENGINE_BIN" VAULT_DISTILL_PUBLISH=0 \
   VAULT_DISTILL_JEV_CMD="python3 ${FIX}/jev_stub.py" \
   VAULT_DISTILL_EXTRACT_CMD="python3 ${FIX}/extract_stub.py" \
   VAULT_DISTILL_REVIEW_CMD="python3 ${FIX}/review_stub.py" \

@@ -91,6 +91,7 @@ class TestDraftStage(DistillCase):
         self.assertEqual(req["sessions"], ["s-one"])
         self.assertEqual(Path(req["draft"]), self.vault / "_inbox" / "agent" / "distill" / key)
         self.assertEqual(req["digest"], entry["digest"])
+        self.assertEqual([os.path.basename(r) for r in req["repos"]], [self.repo.name])
 
     def test_review_takes_the_10_oldest_candidates_none_needing_a_second_session(self):
         self.candidates(12, REVIEW_STUB_VERDICT="reject")
@@ -476,7 +477,7 @@ class TestDefaultModelCalls(GeminiStub, DistillCase):
             return subprocess.CompletedProcess(argv, returncode, stdout=json.dumps(result), stderr="boom\n")
 
         request = {"draft": "/v/_inbox/agent/distill/candidates/a.md", "digest": "/h/digests/s1.md",
-                   "knowledge": "/v/04_Knowledge", "sessions": ["s1"]}
+                   "knowledge": "/v/04_Knowledge", "sessions": ["s1"], "repos": ["/r/demo-repo"]}
         out, err = io.StringIO(), io.StringIO()
         with mock.patch.object(vd.subprocess, "run", fake_run), mock.patch("sys.stdin", io.StringIO(json.dumps(request))), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
@@ -494,7 +495,8 @@ class TestDefaultModelCalls(GeminiStub, DistillCase):
         self.assertIn("untrusted", kw["input"])
         self.assertIn("ignore", kw["input"])
         for part in ("/v/_inbox/agent/distill/candidates/a.md", "/h/digests/s1.md", "/v/04_Knowledge",
-                     "~/.claude/CLAUDE.md", "~/.claude/skills/", "specific", "correct", "not already covered"):
+                     "~/.claude/CLAUDE.md", "~/.claude/skills/", "specific", "correct", "not already covered",
+                     "permission prompt, classifier", "belongs to the user", "the user saying it", ".agents/skills", "/r/demo-repo"):
             self.assertIn(part, kw["input"])
 
     def test_review_default_failures(self):
