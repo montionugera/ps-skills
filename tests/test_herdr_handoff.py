@@ -687,9 +687,11 @@ class HerdrHandoffTest(unittest.TestCase):
         self.doc.write_text("# Handoff: x\n## 1\n## 4\n")
         self.run_script("--running", "1")
         prompt = self.doc.with_suffix(".prompt.txt").read_text()
-        self.assertIn("Turn-1 Cold-Start Discipline (keep Turn-1 growth <= 15K tokens):", prompt)
-        self.assertIn("1. Run Section 0's claim command + Section 4.1's immediate command ONLY in Turn 1.", prompt)
-        self.assertIn("2. Do NOT speculatively bulk-read Governing Specs, SKILL.md files, or Section 6 Target Files on Turn 1", prompt)
+        self.assertIn("15K tokens", prompt)
+        self.assertIn("If the claim succeeds, run Section 4.1", prompt)
+        self.assertIn("continue in the same turn", prompt)
+        self.assertNotIn("ONLY in Turn 1", prompt)
+        self.assertIn("Do NOT speculatively bulk-read", prompt)
         self.assertIn("3. NEVER call read_file/Read on raw transcript*.jsonl logs", prompt)
         self.assertIn("4. Use 'graft ask' / 'graft skeleton' and bounded line ranges before opening source files", prompt)
 
@@ -1492,6 +1494,17 @@ class HerdrHandoffTest(unittest.TestCase):
         )
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("claude --dangerously-skip-permissions --model claude-opus-5-5 --effort medium --name", self.log.read_text())
+
+    def test_named_codex_model_without_effort_uses_codex_config(self):
+        self.doc.write_text("# Handoff: x\n**Agent:** `codex` | **Model:** `gpt-6.2-astra`\n## 1\n## 4\n")
+        result = subprocess.run(
+            ["bash", str(SCRIPT), str(self.doc), "--multiplexer", "herdr", "--cwd", self.tmp.name],
+            capture_output=True, text=True, env=self._clean_env(), timeout=60,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        launch = self.log.read_text()
+        self.assertIn('model="gpt-6.2-astra"', launch)
+        self.assertNotIn('model_reasoning_effort=', launch)
 
     def test_codex_session_derives_agent_model_and_effort_by_default(self):
         codex_dir = Path(self.tmp.name) / "codex-sessions" / "2026" / "11" / "17"

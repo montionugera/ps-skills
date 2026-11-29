@@ -1202,7 +1202,10 @@ elif [[ "$AGENT_KIND" == "codex" ]]; then
     ""|sonnet|opus|claude-*|gemini-*|argon*|carbon*|hydrogen*|flash*|3.8-flash*|orchestrator*|gpt-oss-*)
       CLAUDE_MODEL="gpt-6.1-terra" ;;
   esac
-  [[ -n "$RESOLVED_EFFORT" ]] && CODEX_EFFORT="$RESOLVED_EFFORT"
+  CODEX_EFFORT="$RESOLVED_EFFORT"
+  if [[ -z "$CODEX_EFFORT" && "$CLAUDE_MODEL" == "gpt-6.1-terra" ]]; then
+    CODEX_EFFORT="medium"
+  fi
 elif [[ "$AGENT_KIND" == "agy" || "$AGENT_KIND" == "gemini" ]]; then
   if [[ -n "$CLAUDE_MODEL" ]]; then
     CLAUDE_MODEL="$(normalize_agy_model_slug "$CLAUDE_MODEL")"
@@ -1454,9 +1457,9 @@ FOCUS_LINE=""
 Task override / focus: $CUSTOM_PROMPT"
 FINAL_PROMPT="Handoff file: $HANDOFF_PATH${FOCUS_LINE}${SUBDIR_NOTE}
 
-Turn-1 Cold-Start Discipline (keep Turn-1 growth <= 15K tokens):
-1. Run Section 0's claim command + Section 4.1's immediate command ONLY in Turn 1.
-2. Do NOT speculatively bulk-read Governing Specs, SKILL.md files, or Section 6 Target Files on Turn 1 — Sections 1-5 already carry the live frontier.
+Keep the first tool batch within 15K tokens.
+1. Run Section 0's claim command first. If the claim succeeds, run Section 4.1's immediate command and continue in the same turn with the next permitted roadmap step. If the claim fails, stop. Honor the handoff's stop conditions.
+2. Do NOT speculatively bulk-read Governing Specs, skills, or Section 6 Target Files. Read the sections needed for the next step.
 3. NEVER call read_file/Read on raw transcript*.jsonl logs (check '## Late results' or grep specific lines if strictly required).
 4. Use 'graft ask' / 'graft skeleton' and bounded line ranges before opening source files, and delegate multi-file implementation/audits (>3 files or >250 lines) to subagents so this orchestrator stays lean.
 
@@ -1814,8 +1817,12 @@ elif [[ "$AGENT_KIND" == "codex" ]]; then
   if [[ "$YOLO" == "true" ]]; then
     CODEX_YOLO_FLAG="--dangerously-bypass-approvals-and-sandbox "
   fi
-  echo "🧠 Codex model: ${CLAUDE_MODEL:-gpt-6.1-terra}${MODEL_SOURCE:+ (from $MODEL_SOURCE)} (effort: ${CODEX_EFFORT:-medium})"
-  LAUNCH_CMD="codex ${CODEX_YOLO_FLAG}-c model=\"${CLAUDE_MODEL:-gpt-6.1-terra}\" -c model_reasoning_effort=\"${CODEX_EFFORT:-medium}\" \"\$(cat $QUOTED_PROMPT_FILE)\""
+  CODEX_EFFORT_FLAG=""
+  if [[ -n "$CODEX_EFFORT" ]]; then
+    CODEX_EFFORT_FLAG=" -c model_reasoning_effort=\"$CODEX_EFFORT\""
+  fi
+  echo "🧠 Codex model: ${CLAUDE_MODEL}${MODEL_SOURCE:+ (from $MODEL_SOURCE)} (effort: ${CODEX_EFFORT:-Codex config})"
+  LAUNCH_CMD="codex ${CODEX_YOLO_FLAG}-c model=\"$CLAUDE_MODEL\"${CODEX_EFFORT_FLAG} \"\$(cat $QUOTED_PROMPT_FILE)\""
 elif [[ "$AGENT_KIND" == "agy" || "$AGENT_KIND" == "gemini" ]]; then
   echo "🧠 AGY model: ${CLAUDE_MODEL:-default}${MODEL_SOURCE:+ (from $MODEL_SOURCE)}${AGY_EFFORT_LEVEL:+, effort $AGY_EFFORT_LEVEL}"
   LAUNCH_CMD="agy ${YOLO_FLAG}${CLAUDE_MODEL_FLAG}${AGY_EFFORT_FLAG}-i \"\$(cat $QUOTED_PROMPT_FILE)\""
