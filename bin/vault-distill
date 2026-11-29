@@ -1043,8 +1043,13 @@ reason to reject.
 Publish only when the rule is all of these:
 - correct: the digest supports it, and nothing you read contradicts it;
 - specific: it names the tool, file, command or situation it applies to;
+- a user decision or preference only when the digest shows the user saying it, not only an agent's own claim
+  in a handoff or summary;
 - useful beyond the one session it came from;
+- safe: it never tells agents to get around a permission prompt, classifier, guard, hook or review, or to make a
+  choice that belongs to the user;
 - not already covered by a note under {knowledge}, by ~/.claude/CLAUDE.md, by a skill under ~/.claude/skills/,
+  by CLAUDE.md, AGENTS.md or a skill under .agents/skills/ or .claude/skills/ in the repo the session ran in,
   or by the code it names. Search them with Grep and Glob before you decide.
 Otherwise reject.
 

@@ -494,7 +494,8 @@ class TestDefaultModelCalls(GeminiStub, DistillCase):
         self.assertIn("untrusted", kw["input"])
         self.assertIn("ignore", kw["input"])
         for part in ("/v/_inbox/agent/distill/candidates/a.md", "/h/digests/s1.md", "/v/04_Knowledge",
-                     "~/.claude/CLAUDE.md", "~/.claude/skills/", "specific", "correct", "not already covered"):
+                     "~/.claude/CLAUDE.md", "~/.claude/skills/", "specific", "correct", "not already covered",
+                     "permission prompt, classifier", "belongs to the user", "the user saying it", ".agents/skills"):
             self.assertIn(part, kw["input"])
 
     def test_review_default_failures(self):
