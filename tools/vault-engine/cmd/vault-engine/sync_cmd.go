@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"time"
@@ -17,7 +18,10 @@ func runMutating(engine *vault.VaultEngine, cfg *vaultsync.Config, op vaultsync.
 		msg, err := op.Run()
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "%s: %v\n", op.FailPrefix, err)
-			os.Exit(1)
+			if errors.Is(err, vault.ErrExists) {
+				os.Exit(vaultsync.ExitExists)
+			}
+			os.Exit(vaultsync.ExitEngineError)
 		}
 		fmt.Print(msg)
 		return

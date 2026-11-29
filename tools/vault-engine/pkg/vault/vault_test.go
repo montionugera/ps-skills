@@ -1,6 +1,7 @@
 package vault
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -463,5 +464,56 @@ status: active
 	}
 	if !strings.Contains(results[0].Title, "Anti Mock") {
 		t.Errorf("unexpected search hit: %+v", results[0])
+	}
+}
+
+func TestPublishKnowledgeRefusesExistingPathOrID(t *testing.T) {
+	write := func(t *testing.T, path, content string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	original := "---\nid: KNOW-original\nkind: knowledge\ntitle: Original\nstatus: active\n---\n\nkeep me\n"
+	for _, c := range []struct {
+		name, file, content, extra string
+		want                       error
+	}{
+		{"same path", "same-name.md", "---\nid: KNOW-fresh\nkind: knowledge\ntitle: Fresh\nstatus: active\n---\n\nnew\n", "", ErrExists},
+		{"same id", "unique-name.md", "---\nid: KNOW-taken\nkind: knowledge\ntitle: Dup\nstatus: active\n---\n\nnew\n", "", ErrExists},
+		{"same id other case", "unique-name.md", "---\nid: KNOW-cased\nkind: knowledge\ntitle: Dup\nstatus: active\n---\n\nnew\n",
+			"---\nid: know-CASED\n---\nhuman note\n", ErrExists},
+		{"unreadable note", "unique-name.md", "---\nid: KNOW-fresh\nkind: knowledge\ntitle: Fresh\nstatus: active\n---\n\nnew\n",
+			"---\nid: [unclosed\n---\nbody\n", nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			root := t.TempDir()
+			engine := NewVaultEngine(root)
+			existing := filepath.Join(root, "04_Knowledge", "concepts", "same-name.md")
+			write(t, existing, original)
+			write(t, filepath.Join(root, "04_Knowledge", "rules", "other.md"),
+				"---\nid: KNOW-taken\nkind: knowledge\ntitle: Taken\nstatus: active\n---\n\nbody\n")
+			if c.extra != "" {
+				write(t, filepath.Join(root, "04_Knowledge", "rules", "broken.md"), c.extra)
+			}
+			draft := filepath.Join(root, "_inbox", "agent", c.file)
+			write(t, draft, c.content)
+			_, err := engine.PublishKnowledge(draft, "rule", "agent-distiller")
+			if err == nil || (c.want != nil && !errors.Is(err, c.want)) {
+				t.Fatalf("expected refusal (%v), got %v", c.want, err)
+			}
+			if data, _ := os.ReadFile(existing); string(data) != original {
+				t.Fatalf("existing note changed: %q", data)
+			}
+			if _, err := os.Stat(filepath.Join(root, "04_Knowledge", "concepts", "unique-name.md")); !os.IsNotExist(err) {
+				t.Fatalf("refused draft was written: %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(root, "_meta", "events")); !os.IsNotExist(err) {
+				t.Fatalf("a refused publish wrote an event: %v", err)
+			}
+		})
 	}
 }

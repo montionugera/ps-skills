@@ -33,6 +33,7 @@ fresh_low()      { statusline "$1" "$NOW" "[{\"kind\":\"weekly\",\"used_percent\
 fresh_high()     { statusline "$1" "$NOW" "[{\"kind\":\"weekly\",\"used_percent\":2.0,\"remaining_percent\":98.0,\"resets_at\":$FUTURE}]" '{}'; }
 session_only()   { statusline "$1" "$NOW" '[]' "{\"a\":[{\"kind\":\"weekly\",\"used_percent\":60,\"resets_at\":$FUTURE}],\"b\":[{\"kind\":\"weekly\",\"used_percent\":95,\"resets_at\":$PAST}]}"; }
 
+PAYLOAD='{"tool_name":"Agent","tool_input":{"subagent_type":"code-reviewer","model":"opus","description":"Review","prompt":"Review it."}}' run_case "Rule 7 seats in the contract"                          missing        "security-reviewer + aios-silent-failures" "code-reviewer + language reviewer"
 run_case "stale ~/.claude.json cache -> unknown, no advice"      stale_cache    "quota unknown" "dispatch-thinker"
 run_case "no source -> unknown, no advice"                       missing        "quota unknown" "dispatch-thinker"
 run_case "statusline older than 6h -> unknown"                   old_file       "quota unknown" "dispatch-thinker"

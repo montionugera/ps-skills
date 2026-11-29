@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -26,6 +27,7 @@ var (
 	ErrValidation     = errors.New("validation error")
 	ErrNotFound       = errors.New("record not found")
 	ErrInvalidLock    = errors.New("invalid or unacquired lock")
+	ErrExists         = errors.New("already exists")
 
 	ideaIDRegex      = regexp.MustCompile(`^IDEA-\d{4}-\d{6}$`)
 	areaIDRegex      = regexp.MustCompile(`^area-[a-z0-9-]+$`)
@@ -962,10 +964,6 @@ func (v *VaultEngine) PublishKnowledge(filePath string, category string, author 
 	}
 
 	destDir := filepath.Join(v.Root, "04_Knowledge", destSubdir)
-	if err := os.MkdirAll(destDir, 0755); err != nil {
-		return "", err
-	}
-
 	title, _ := fm["title"].(string)
 	if title == "" {
 		title = strings.TrimSuffix(filepath.Base(filePath), ".md")
@@ -976,6 +974,16 @@ func (v *VaultEngine) PublishKnowledge(filePath string, category string, author 
 		filename += ".md"
 	}
 	destPath := filepath.Join(destDir, filename)
+	other, err := v.knowledgeWithID(id)
+	if err != nil {
+		return "", fmt.Errorf("check existing knowledge ids: %w", err)
+	}
+	if other != "" {
+		return "", fmt.Errorf("%w: id %s in %s", ErrExists, id, other)
+	}
+	if err := os.MkdirAll(destDir, 0755); err != nil {
+		return "", err
+	}
 
 	yamlBytes, err := yaml.Marshal(fm)
 	if err != nil {
@@ -986,7 +994,20 @@ func (v *VaultEngine) PublishKnowledge(filePath string, category string, author 
 		content += "\n"
 	}
 
-	if err := os.WriteFile(destPath, []byte(content), 0644); err != nil {
+	f, err := os.OpenFile(destPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644)
+	if errors.Is(err, fs.ErrExist) {
+		return "", fmt.Errorf("%w: %s", ErrExists, destPath)
+	}
+	if err != nil {
+		return "", fmt.Errorf("write knowledge note: %w", err)
+	}
+	if _, err := f.WriteString(content); err != nil {
+		f.Close()
+		_ = os.Remove(destPath)
+		return "", fmt.Errorf("write knowledge note: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(destPath)
 		return "", fmt.Errorf("write knowledge note: %w", err)
 	}
 
@@ -1010,6 +1031,36 @@ func (v *VaultEngine) PublishKnowledge(filePath string, category string, author 
 
 	_ = v.RebuildIndexes()
 	return id, nil
+}
+
+func (v *VaultEngine) knowledgeWithID(id string) (string, error) {
+	found := ""
+	root := filepath.Join(v.Root, "04_Knowledge")
+	err := filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			if path == root && errors.Is(err, fs.ErrNotExist) {
+				return filepath.SkipDir
+			}
+			return err
+		}
+		if info.IsDir() || !strings.HasSuffix(path, ".md") {
+			return nil
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		fm, _, err := v.ParseMarkdown(string(data))
+		if err != nil {
+			return fmt.Errorf("%s: %w", path, err)
+		}
+		if other, _ := fm["id"].(string); other != "" && strings.EqualFold(other, id) {
+			found = path
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	return found, err
 }
 
 func (v *VaultEngine) CommitRecord(req CommitRequest) error {

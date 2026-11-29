@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""F-030: the default extractor and reviewer call the Gemini API; failures reach the report and the retry rules.
+"""F-030: the default extractor calls the Gemini API; failures reach the report and the retry rules.
 
 No test makes a network call or reads the Keychain: urlopen and gemini_key are replaced in process."""
 import contextlib
@@ -160,13 +160,6 @@ class TestGeminiApi(GeminiStub, DistillCase):
         code, out, _ = self.extract(body=reply("not json", tokens=55))
         self.assertEqual((code, json.loads(out)["tokens"]), (1, 55))
 
-    def test_review_default_prints_verdicts_and_uses_argon(self):
-        verdicts = [{"draft": "candidates/a.md", "verdict": "publish", "reason": "solid"}]
-        code, out, _ = self.call_default("--review-default", json.dumps([{"draft": "candidates/a.md", "text": "x"}]),
-                                         body=reply(json.dumps({"verdicts": verdicts})))
-        self.assertEqual((code, json.loads(out)), (0, verdicts))
-        self.assertIn("gemini-4-argon:generateContent", self.sent[0].full_url)
-
     def test_answer_without_lesson_key_is_a_bad_answer(self):
         code, out, err = self.extract(body=reply('{"title": "x"}'))
         self.assertEqual((code, json.loads(out)), (1, {"tokens": 259}))  # only the token count, never a draft
@@ -176,10 +169,6 @@ class TestGeminiApi(GeminiStub, DistillCase):
         code, _, err = self.extract(body=reply("not json"))
         self.assertEqual(code, 1)
         self.assertTrue(err)
-
-    def test_review_without_verdicts_list_is_a_bad_answer(self):
-        code, _, _ = self.call_default("--review-default", "[]", body=reply('{"verdicts": 3}'))
-        self.assertEqual(code, 1)
 
     def test_no_agy_call_remains(self):
         src = (Path(__file__).resolve().parent.parent / "bin" / "vault-distill").read_text()

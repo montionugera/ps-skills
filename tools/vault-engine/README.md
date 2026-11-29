@@ -65,6 +65,7 @@ The last stdout line is always one of:
 | `REFUSED too-large` | 5 | A size, count or daily limit was exceeded |
 | `REFUSED type-not-allowed` | 6 | File type or path not accepted |
 | `REFUSED busy` | 7 | The folder is in use, or the retries were all lost to races |
+| `REFUSED exists` | 8 | `publish-knowledge` only: a note with that file name or that id (any letter case) is already in `04_Knowledge/`. Without a sync config the same refusal also exits 8; every other failure exits 1 |
 
 Other commands in a shared folder: `whoami` prints the place name. `sync-daemon` keeps the place in step (asks every `poll_interval_ms`, fast-forwards under the lock, rebuilds indexes, sends inbox files after a quiet period of `inbox_quiet_ms`, sets hand edits aside in `_quarantine/<place>/`, and moves a file made by hand outside `_inbox/` there after the same quiet period); `sync-daemon --once` does one pass. A stop signal (SIGINT, SIGTERM, SIGHUP) ends `sync-daemon` with exit 0. The stop does not wait for a time limit: a git command that is running is killed and a wait for the folder lock is given up, so `sync-daemon` ends within a couple of seconds. `run-workflow` and `daemon` are refused (`REFUSED engine-error`, exit 1), because they change notes outside the save step. `route` is a plain lookup and is unchanged.
 

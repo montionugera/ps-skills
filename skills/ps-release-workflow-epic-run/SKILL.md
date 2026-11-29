@@ -45,7 +45,7 @@ slice in order with `state`, `claimed_by`, `action`. Touch only slices in its `a
    - **AGY fix rounds**: Round 2 sends reviewer feedback warm via `send_message(Recipient: "<convId>")` to the idle implementer; if Round 2 still fails, `manage_subagents(Action: "kill")` the Flash subagent and escalate Round 3 to Frontier (`Model: "inherit"`).
    - Brief the subagent: never ship, push, open a PR, promote, merge to main, or leave this worktree; never edit `_catalog.json`. On a resumed slice, tell it which plan tasks are already ticked.
 5. Independent whole-slice review of `git diff <base> HEAD`:
-   - Always runs on Frontier Tier (`Model: "inherit"` / `gemini-4-argon` in AGY via `code-reviewer` and language reviewer; `model: opus` in Claude Code); step 4's per-task reviews are per-phase and do not replace it.
+   - Always runs on Frontier Tier (`Model: "inherit"` / `gemini-4-argon` in AGY via the Rule 7 seats: `security-reviewer` + `aios-silent-failures`, + `golang-reviewer` for Go; `model: opus` in Claude Code); step 4's per-task reviews are per-phase and do not replace it.
    - Fix: the fixer first runs `psrw claim F-NNN --resume` (resuming warm via `send_message` in AGY or fresh subagent); re-review. Still failing after 2 rounds -> STOP.
 6. Verify: full test suite passes, tree clean and committed, else STOP. If
    `git diff --quiet <base> HEAD` (the slice added no commits) -> STOP.

@@ -26,6 +26,7 @@ const (
 	ExitTooLarge       = 5
 	ExitTypeNotAllowed = 6
 	ExitBusy           = 7
+	ExitExists         = 8
 )
 
 func saved() Outcome { return Outcome{Line: "SAVED"} }
@@ -61,6 +62,8 @@ func errorOutcome(err error) Outcome {
 	switch {
 	case errors.As(err, &v) && v != nil:
 		return violationOutcome(v)
+	case errors.Is(err, vault.ErrExists):
+		return refused("exists", ExitExists, err.Error())
 	case errors.Is(err, vault.ErrConflict):
 		return refused("note-changed", ExitNoteChanged, err.Error())
 	case errors.Is(err, ErrNoConnection):

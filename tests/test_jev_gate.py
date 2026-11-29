@@ -152,6 +152,44 @@ class TestJevGate(unittest.TestCase):
         finally:
             os.unlink(diff_path)
 
+    def _triage(self, diff_text):
+        import tempfile
+        with tempfile.NamedTemporaryFile("w", suffix=".diff", delete=False) as tf:
+            tf.write(diff_text)
+            diff_path = tf.name
+        try:
+            res = subprocess.run(
+                [PY_BIN, str(JEV_GATE), "triage-diff", "--diff-file", diff_path],
+                capture_output=True, text=True, env=STUB_ENV,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            return json.loads(res.stdout)
+        finally:
+            os.unlink(diff_path)
+
+    def test_triage_diff_deep_tier_uses_rule7_seats(self):
+        data = self._triage(
+            "diff --git a/internal/api/jobs.go b/internal/api/jobs.go\n"
+            "--- a/internal/api/jobs.go\n+++ b/internal/api/jobs.go\n"
+            "@@ -1,1 +1,2 @@\n+func handle() {}\n"
+        )
+        self.assertEqual(data["review_tier"], "argon_or_opus_deep_review")
+        lenses = data["lenses_to_run"]
+        for seat in ("security-reviewer", "aios-silent-failures", "golang-reviewer"):
+            self.assertIn(seat, lenses)
+        self.assertNotIn("code-reviewer", lenses)
+        self.assertNotIn("go-reviewer", lenses)
+
+    def test_triage_diff_single_tier_is_code_reviewer_alone(self):
+        data = self._triage(
+            "diff --git a/web/src/Badge.svelte b/web/src/Badge.svelte\n"
+            "--- a/web/src/Badge.svelte\n+++ b/web/src/Badge.svelte\n"
+            "@@ -1,1 +1,2 @@\n+<!-- JEV_TIER=single typo fix -->\n"
+        )
+        self.assertEqual(data["review_tier"], "single_flash_reviewer")
+        self.assertEqual(data["lenses_to_run"], ["code-reviewer", "svelte-5-runes"])
+        self.assertIn("golang-reviewer", data["lenses_skipped"])
+
 
 if __name__ == "__main__":
     unittest.main()

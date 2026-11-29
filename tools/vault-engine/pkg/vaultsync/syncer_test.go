@@ -327,6 +327,9 @@ func TestViolationOutcome_EveryHubLabelHasAnExitCode(t *testing.T) {
 	if out := errorOutcome(errors.New("plain")); out.Exit != ExitEngineError {
 		t.Errorf("plain error -> %+v", out)
 	}
+	if out := errorOutcome(fmt.Errorf("x: %w", vault.ErrExists)); out.Line != "REFUSED exists" || out.Exit != ExitExists {
+		t.Errorf("exists -> %+v", out)
+	}
 }
 
 // The push answers that are read from the text git prints.

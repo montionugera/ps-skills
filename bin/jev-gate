@@ -275,32 +275,33 @@ def cmd_triage_diff(args: argparse.Namespace) -> int:
         tier_conf = float(ans["review_tier"].confidence)
         risk_val = float(ans["risk_score"].score)
 
-        lenses_to_run = ["code-reviewer"]
-        lenses_skipped = []
-
-        for name, prob in [
-            ("ux-impeccable", ux_p),
-            ("security-reviewer", sec_p),
-            ("go-reviewer", go_p),
-            ("rust-reviewer", rust_p),
-            ("godot-csharp-reviewer", godot_p),
-            ("typescript-reviewer", ts_p),
-            ("python-reviewer", py_p),
-            ("svelte-5-runes", svelte_p),
-            ("db-migrations", db_mig_p),
-            ("lore-spine-reviewer", lore_p),
-        ]:
-            if prob >= 0.20:
-                lenses_to_run.append(name)
-            else:
-                lenses_skipped.append(name)
-
         # High-confidence tier escalation: only use single_flash_reviewer if confidence >= 0.85 and risk < 0.8 and sec_p < 0.20
         effective_tier = (
             "single_flash_reviewer"
             if (tier_choice == "single_flash_reviewer" and tier_conf >= args.min_conf and risk_val < 0.8 and sec_p < 0.20)
             else "argon_or_opus_deep_review"
         )
+
+        # Seats follow CLAUDE.md Rule 7 (replay benchmark 2026-11-29).
+        if effective_tier == "single_flash_reviewer":
+            lenses_to_run = ["code-reviewer"]
+        else:
+            lenses_to_run = ["security-reviewer", "aios-silent-failures"]
+        domain = [
+            ("ux-impeccable", ux_p),
+            ("golang-reviewer", go_p),
+            ("rust-reviewer", rust_p),
+            ("godot-csharp-reviewer", godot_p),
+            ("svelte-5-runes", svelte_p),
+            ("db-migrations", db_mig_p),
+            ("lore-spine-reviewer", lore_p),
+        ]
+        lenses_skipped = []
+        for name, prob in domain:
+            if prob >= 0.20:
+                lenses_to_run.append(name)
+            else:
+                lenses_skipped.append(name)
 
         out = {
             "model": res.model,

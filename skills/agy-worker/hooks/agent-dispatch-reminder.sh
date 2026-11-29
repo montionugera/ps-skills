@@ -189,7 +189,7 @@ ADVISORY="$(printf '%s' "$INPUT_JSON" | jq -c \
     end
 ' 2>/dev/null | jq -r '.hookSpecificOutput.additionalContext // empty' 2>/dev/null || true)"
 
-CONTRACT='Subagent budget (Rule 12, applies to this dispatch): the brief must say — never poll (no sleep/until/tail loops; ONE blocking wait); stop at ~120 tool calls or ~250K context and hand back a partial report; if the repo has a `graft/` index, run `graft ask "<query>" --source` or `graft skeleton <file>` before grepping or reading whole files; read excerpts (grep -n, then <=250-line ranges), <=2 screenshots; return <=15 lines. Review sizing (Rule 7): label every reviewer brief RISK: R0|R1|R2. R2 -> one consolidated reviewer; R1+/prod -> code-reviewer + language reviewer, ONE fix round. Fresh agent per fix round; do not continue a finished agent.'
+CONTRACT='Subagent budget (Rule 12, applies to this dispatch): the brief must say — never poll (no sleep/until/tail loops; ONE blocking wait); stop at ~120 tool calls or ~250K context and hand back a partial report; if the repo has a `graft/` index, run `graft ask "<query>" --source` or `graft skeleton <file>` before grepping or reading whole files; read excerpts (grep -n, then <=250-line ranges), <=2 screenshots; return <=15 lines. Review sizing (Rule 7): label every reviewer brief RISK: R0|R1|R2. R2 -> one consolidated reviewer; R1+/prod -> security-reviewer + aios-silent-failures (+ golang-reviewer for Go), ONE fix round; Minor findings with a changed line and a trigger are fixed in that round. Fresh agent per fix round; do not continue a finished agent.'
 printf '%s' "$INPUT_JSON" | jq -c --arg contract "$CONTRACT" --arg advisory "${ADVISORY:-}" '
   def s: if type == "string" then . else "" end;
   (.tool_name | s) as $tool

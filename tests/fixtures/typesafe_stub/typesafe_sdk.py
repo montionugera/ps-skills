@@ -30,8 +30,9 @@ class TypeSafeClient:
                 "needs_go_reviewer": r"\.go\b", "needs_py_reviewer": r"\.py\b", "needs_ts_reviewer": r"\.(ts|tsx|svelte)\b",
             }
             answers = {q: NS(noul=0.9 if q in ext and re.search(ext[q], diff) else 0.05) for q in questions}
-            answers["review_tier"] = NS(choice="argon_or_opus_deep_review", confidence=0.95)
-            answers["risk_score"] = NS(score=1.0)
+            single = "JEV_TIER=single" in diff
+            answers["review_tier"] = NS(choice="single_flash_reviewer" if single else "argon_or_opus_deep_review", confidence=0.95)
+            answers["risk_score"] = NS(score=0.1 if single else 1.0)
             return NS(model="stub", answers=answers, usage=NS(input_tokens=len(diff)))
         text = state.get("subagent_prompt", "")
         risky = bool(_RISKY.search(text))

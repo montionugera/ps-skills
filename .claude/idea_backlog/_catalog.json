@@ -303,5 +303,17 @@
     "title": "Vault-engine latency test skips its wall-clock budget under the race detector",
     "created_at": "2026-11-28T20:37:18.969506+00:00",
     "promoted_to": "F-034"
+  },
+  {
+    "id": "I-050",
+    "title": "jev-gate triage-diff names the Rule 7 review seats",
+    "created_at": "2026-11-28T21:07:04.811953+00:00",
+    "promoted_to": "F-035"
+  },
+  {
+    "id": "I-051",
+    "title": "vault-distill publishes notes an Opus reviewer with read access approves",
+    "created_at": "2026-11-29T01:07:53.321800+00:00",
+    "promoted_to": "F-036"
   }
 ]
