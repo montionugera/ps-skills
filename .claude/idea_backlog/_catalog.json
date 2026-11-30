@@ -315,5 +315,47 @@
     "title": "vault-distill publishes notes an Opus reviewer with read access approves",
     "created_at": "2026-11-29T01:07:53.321800+00:00",
     "promoted_to": "F-036"
+  },
+  {
+    "id": "I-052",
+    "title": "Gate 2 runs exactly what CI runs; psrw hotfix branches from origin/main",
+    "created_at": "2026-11-30T01:06:58.451524+00:00",
+    "promoted_to": "F-037"
+  },
+  {
+    "id": "I-053",
+    "title": "vault-distill quality at the source: adversarial reviewer that can fix, probation loop, precise drafts",
+    "created_at": "2026-11-30T01:06:58.763628+00:00",
+    "promoted_to": "F-038"
+  },
+  {
+    "id": "I-054",
+    "title": "install.sh owns every live link and the distill schedule; tests never touch the real home",
+    "created_at": "2026-11-30T01:26:20.570815+00:00",
+    "promoted_to": "F-039"
+  },
+  {
+    "id": "I-055",
+    "title": "psrw commits only its own paths in shared worktrees",
+    "created_at": "2026-11-30T01:49:05.574586+00:00",
+    "promoted_to": "F-040"
+  },
+  {
+    "id": "I-056",
+    "title": "CI cost: ps-commu lifecycle on ubuntu, memory-aware gate slots, gate timing log",
+    "created_at": "2026-11-30T02:01:25.687188+00:00",
+    "promoted_to": "F-041"
+  },
+  {
+    "id": "I-057",
+    "title": "Shared-checkout hazards left after F-040: reset --hard and bare commits",
+    "created_at": "2026-11-30T02:38:38.620587+00:00",
+    "promoted_to": null
+  },
+  {
+    "id": "I-058",
+    "title": "dispatch tests never depend on the host's free disk",
+    "created_at": "2026-11-30T20:23:08.663750+00:00",
+    "promoted_to": "F-042"
   }
 ]

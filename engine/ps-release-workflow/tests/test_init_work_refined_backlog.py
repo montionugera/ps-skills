@@ -463,7 +463,7 @@ def test_resume_commits_crashed_catalog_mutation(tmp_repo_with_release: Path):
     claim_feature(repo, feat["id"], owner="old-session")
 
     # Crash simulation: mutate the catalog ON DISK (no commit) — exactly the
-    # state a kill between update_entry and commit_all leaves behind.
+    # state a kill between update_entry and the commit leaves behind.
     wt = repo / ".claude" / "worktrees" / "_release"
     cat_path = wt / ".claude" / "refined_backlog" / "_catalog.json"
     cat = json.loads(cat_path.read_text())

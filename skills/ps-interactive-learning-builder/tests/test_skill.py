@@ -14,6 +14,24 @@ SKILL = SKILL_DIR / "SKILL.md"
 REFERENCES = SKILL_DIR / "references"
 
 
+def _main_repo(repo: Path) -> Path:
+    proc = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode == 0:
+        common = Path(proc.stdout.strip())
+        if common.name == ".git" and common.parent.is_dir():
+            return common.parent.resolve()
+    return repo.resolve()
+
+
+MAIN_REPO = _main_repo(REPO)
+MAIN_SKILL_DIR = MAIN_REPO / "skills" / SKILL_DIR.name
+
+
 class InteractiveLearningBuilderSkillTest(unittest.TestCase):
     def _parse_frontmatter(self, content: str) -> tuple[dict[str, str], str]:
         lines = content.splitlines()
@@ -33,15 +51,49 @@ class InteractiveLearningBuilderSkillTest(unittest.TestCase):
         self.assertGreater(path.stat().st_size, 300, filename)
         return path.read_text()
 
+    @staticmethod
+    def _installer_env(root: Path) -> dict[str, str]:
+        stub_bin = root / "_stub_bin"
+        stub_bin.mkdir(parents=True, exist_ok=True)
+        launchctl = stub_bin / "launchctl"
+        if not launchctl.exists():
+            launchctl.write_text("#!/bin/sh\nexit 0\n")
+            launchctl.chmod(0o755)
+        env = {
+            **os.environ,
+            "HOME": str(root),
+            "CLAUDE_HOME": str(root / ".claude"),
+            "AGENTS_HOME": str(root / ".agents"),
+            "GEMINI_HOME": str(root / ".gemini"),
+            "CODEX_HOME": str(root / ".codex"),
+            "CURSOR_HOME": str(root / ".cursor"),
+            "BIN_HOME": str(root / ".local" / "bin"),
+            "PATH": f"{stub_bin}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+            "CI": "true",
+        }
+        env.pop("VAULT_ROOT", None)
+        return env
+
+    def test_installer_env_never_points_at_the_real_home(self) -> None:
+        installer_vars = set(
+            re.findall(r"^([A-Z0-9_]+_HOME)=", (REPO / "install.sh").read_text(), re.M)
+        )
+        self.assertTrue(installer_vars)
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            env = self._installer_env(root)
+            for key in ("HOME", *sorted(installer_vars)):
+                self.assertIn(key, env)
+                value = Path(env[key]).resolve()
+                self.assertTrue(value.is_relative_to(root), key)
+            first_path = Path(env["PATH"].split(":")[0]).resolve()
+            self.assertTrue(first_path.is_relative_to(root))
+            self.assertTrue((first_path / "launchctl").is_file())
+
     def _run_installer(
         self, root: Path, *arguments: str
     ) -> subprocess.CompletedProcess[str]:
-        env = {
-            **os.environ,
-            "CLAUDE_HOME": str(root / ".claude"),
-            "AGENTS_HOME": str(root / ".agents"),
-            "BIN_HOME": str(root / ".local" / "bin"),
-        }
+        env = self._installer_env(root)
         return subprocess.run(
             ["bash", str(REPO / "install.sh"), *arguments],
             cwd=REPO,
@@ -331,7 +383,8 @@ class InteractiveLearningBuilderSkillTest(unittest.TestCase):
         job = workflow.split("  ps-interactive-learning-builder:\n", 1)[1]
         job = re.split(r"\n(?=  \S)", job, maxsplit=1)[0]
         self.assertIn("runs-on: ubuntu-latest", job)
-        self.assertIn(command, job)
+        self.assertIn("scripts/ci.sh ps-interactive-learning-builder", job)
+        self.assertIn(command, (REPO / "scripts" / "ci.sh").read_text())
 
     def test_actual_contract_has_no_semantic_contradictions(self) -> None:
         self.assertEqual(
@@ -378,7 +431,7 @@ class InteractiveLearningBuilderSkillTest(unittest.TestCase):
                 root / ".claude" / "skills" / "ps-interactive-learning-builder"
             )
             self.assertTrue(destination.is_symlink())
-            self.assertEqual(destination.resolve(), SKILL_DIR)
+            self.assertEqual(destination.resolve(), MAIN_SKILL_DIR)
             duplicate = (
                 root / ".agents" / "skills" / "ps-interactive-learning-builder"
             )
@@ -423,7 +476,7 @@ class InteractiveLearningBuilderSkillTest(unittest.TestCase):
 
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertTrue(destination.is_symlink())
-            self.assertEqual(destination.resolve(), SKILL_DIR)
+            self.assertEqual(destination.resolve(), MAIN_SKILL_DIR)
 
     def test_installer_copy_mode_and_idempotency(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -440,7 +493,8 @@ class InteractiveLearningBuilderSkillTest(unittest.TestCase):
                 self.assertTrue(destination.is_dir())
                 self.assertFalse(destination.is_symlink())
                 self.assertEqual(
-                    (destination / "SKILL.md").read_text(), SKILL.read_text()
+                    (destination / "SKILL.md").read_text(),
+                    (MAIN_SKILL_DIR / "SKILL.md").read_text(),
                 )
 
     def test_installer_symlink_mode_is_idempotent(self) -> None:
@@ -457,7 +511,7 @@ class InteractiveLearningBuilderSkillTest(unittest.TestCase):
                 / "ps-interactive-learning-builder"
             )
             self.assertTrue(destination.is_symlink())
-            self.assertEqual(destination.resolve(), SKILL_DIR)
+            self.assertEqual(destination.resolve(), MAIN_SKILL_DIR)
 
     def test_installer_help_documents_force(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

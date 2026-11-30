@@ -64,3 +64,56 @@ func TestPublishKnowledgeCLIExitsExistsOnlyForAnExistingNote(t *testing.T) {
 		}
 	})
 }
+
+func TestArchiveKnowledgeCLI(t *testing.T) {
+	root := t.TempDir()
+	concepts := filepath.Join(root, "04_Knowledge", "concepts")
+	if err := os.MkdirAll(concepts, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(concepts, "auto.md"),
+		[]byte("---\nschema: knowledge/v1\nid: KNOW-auto\nkind: knowledge\ntitle: Auto\nstatus: active\ntags: [auto-distilled, probation]\n---\n\nbody\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(concepts, "human.md"),
+		[]byte("---\nschema: knowledge/v1\nid: KNOW-human\nkind: knowledge\ntitle: Human\nstatus: active\ntags: [probation]\n---\n\nbody\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	run := func(args ...string) (int, string, string) {
+		cmd := exec.Command(os.Args[0], "-test.run=^$")
+		cmd.Env = append(os.Environ(), "VAULT_ENGINE_RUN_MAIN=1", "VAULT_ROOT="+root,
+			"VAULT_ENGINE_ARGS="+strings.Join(args, "\x1f"))
+		var stdout, stderr strings.Builder
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		err := cmd.Run()
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			return exit.ExitCode(), stdout.String(), stderr.String()
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return 0, stdout.String(), stderr.String()
+	}
+	t.Run("archives auto-distilled probation note", func(t *testing.T) {
+		code, out, errOut := run("archive-knowledge", "KNOW-auto", "agent-distiller")
+		if code != 0 || !strings.Contains(out, "_archive/knowledges/auto.md") {
+			t.Fatalf("exit %d stdout %q stderr %q", code, out, errOut)
+		}
+		if _, err := os.Stat(filepath.Join(root, "_archive", "knowledges", "auto.md")); err != nil {
+			t.Fatalf("archived note missing: %v", err)
+		}
+	})
+	t.Run("refuses note without both tags", func(t *testing.T) {
+		code, _, _ := run("archive-knowledge", "KNOW-human", "agent-distiller")
+		if code != vaultsync.ExitEngineError {
+			t.Fatalf("expected exit %d, got %d", vaultsync.ExitEngineError, code)
+		}
+	})
+	t.Run("missing args", func(t *testing.T) {
+		code, _, errOut := run("archive-knowledge", "KNOW-human")
+		if code != vaultsync.ExitEngineError || !strings.Contains(errOut, "Usage: vault-engine archive-knowledge") {
+			t.Fatalf("exit %d stderr %q", code, errOut)
+		}
+	})
+}

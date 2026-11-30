@@ -57,7 +57,7 @@ for ws in "$PS_COMMU_ROOT"/*/; do
   if [[ -n "$pid" ]] && pid_has_marker "$pid" "$s"; then
     continue                                   # live server — never sweep
   fi
-  mtime="$(stat -f %m "$ws" 2>/dev/null || stat -c %Y "$ws" 2>/dev/null || echo "$now")"
+  mtime="$(path_mtime "$ws" 2>/dev/null || echo "$now")"
   if (( now - mtime > 259200 )); then          # 3 days
     target="$(validate_workspace_path "$ws")" || continue
     ts_unpublish_owned "$s" || true

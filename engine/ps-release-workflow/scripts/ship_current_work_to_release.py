@@ -26,7 +26,8 @@ from lib.epic import epic_children, epic_completeness, epic_folder_path, try_beg
 from lib.epic_gate import run_and_record
 from lib.design_gate import check_design_artifacts, ui_files_changed
 from lib import gate_cache
-from lib.git_ops import GitError, _run as git_run, branch_exists, commit_all, is_dirty
+from lib.git_ops import GitError, _run as git_run, branch_exists, commit_paths, is_dirty
+from lib import gate_times
 from lib.gate_lock import gate_slot
 from lib.hooks import HookPathError, resolve_hook
 from lib.main_sync import (
@@ -47,7 +48,7 @@ class NotInFeatureWorktreeError(Exception): pass
 class FeatureNotReadyError(Exception): pass
 
 
-def _run_precheck(tree: Path, *, gate_base: str | None = None) -> int | None:
+def _run_precheck(tree: Path, *, gate_base: str | None = None, feature: str | None = None) -> int | None:
     """Run the Gate 1 script with cwd=tree; return its exit code.
 
     Gate 1 must resolve its script from the tree whose code it is verifying
@@ -74,7 +75,9 @@ def _run_precheck(tree: Path, *, gate_base: str | None = None) -> int | None:
         if gate_base and not os.environ.get("PSRW_GATE_BASE"):
             env = {**os.environ, "PSRW_GATE_BASE": gate_base}
         with gate_slot(f"gate1 {tree.name}"):
-            return subprocess.run([str(precheck)], cwd=tree, env=env).returncode
+            return gate_times.timed(
+                "gate1", tree, lambda: subprocess.run([str(precheck)], cwd=tree, env=env).returncode,
+                feature=feature)
     # Opt-in (.release.json gate_cache): skips the run on a recent PASS for this
     # exact tree. A no-op unless enabled — see lib/gate_cache.py for the risks.
     return gate_cache.run_cached(tree, precheck, run)
@@ -264,7 +267,7 @@ def ship_current_work(
     # Run Gate 1 from the FEATURE worktree — it verifies the code being shipped
     # (audit A5: resolving from `repo` ran the main checkout's precheck against
     # the main checkout's code). Missing precheck warns loudly but allows.
-    rc = _run_precheck(worktree)
+    rc = _run_precheck(worktree, feature=feature_id)
     if rc is not None and rc != 0:
         raise GateFailedError(f"Gate 1 (scripts/precheck.sh) failed in {worktree}")
 
@@ -305,7 +308,7 @@ def ship_current_work(
         # delta introduced onto release/<v> (sync + feature) rather than
         # re-scanning earlier already-verified features on the release branch.
         try:
-            rc = _run_precheck(rel_wt, gate_base=pre_sha)
+            rc = _run_precheck(rel_wt, gate_base=pre_sha, feature=f"{feature_id} post-merge")
         except BaseException:
             # Any failure (bad hooks.precheck path, gate-slot timeout, Ctrl-C) must not
             # leave the merge standing: the
@@ -328,17 +331,20 @@ def ship_current_work(
         # Raises CatalogEntryNotFoundError if the marker's feature id drifted out
         # of the catalog (audit A6) — surfaced as a clean CLI error in main().
         # Returns False when already shipped on this version (re-ship): no
-        # rewrite. Commit also when the worktree is dirty (M-2): a previous run
-        # that crashed between mark_shipped and commit_all left the change
+        # rewrite. Commit the catalog whenever it is dirty (M-2): a previous run
+        # that crashed between mark_shipped and the commit left the change
         # uncommitted — "no change now" must not strand it forever.
         refined_cat = get_backlog_catalog_path(repo, "refined")
         # shipped_sha is the exact feature commit merged, so cleanup can prove
         # it reached main (a feature branch may move on after the ship).
         def record_sha(e: dict) -> None:
             e["shipped_sha"] = shipped_sha
-        marked = mark_shipped(refined_cat, feature_id, release_version)
-        if update_entry(refined_cat, feature_id, record_sha) or marked or is_dirty(rel_wt):
-            commit_all(rel_wt, f"chore(catalog): {feature_id} status=shipped on {release_version}")
+        mark_shipped(refined_cat, feature_id, release_version)
+        update_entry(refined_cat, feature_id, record_sha)
+        # epic_cat too: an unclaim or verify that crashed before its commit must not
+        # be wiped by the next Gate-1 rollback.
+        commit_paths(rel_wt, f"chore(catalog): {feature_id} status=shipped on {release_version}",
+                     [refined_cat, get_backlog_catalog_path(repo, "epic")])
 
         # G-E2 CAS: decide, under this same lock (HEAD is stable here), whether
         # THIS ship is the one that triggers the epic outcome check. The check
@@ -361,7 +367,8 @@ def ship_current_work(
                     # the epic to "open" while this run's multi-minute check
                     # is still in flight — the exact double-run the CAS exists
                     # to prevent (finding 1/7).
-                    commit_all(rel_wt, f"chore(epic): {epic_id} verification claimed at {head}")
+                    commit_paths(rel_wt, f"chore(epic): {epic_id} verification claimed at {head}",
+                                 [epic_cat])
 
     # Lock released; only the CAS winner reaches here. The check can take
     # minutes, so holding the _release lock across it would stall every

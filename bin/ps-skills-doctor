@@ -8,6 +8,8 @@ Checks:
 4. Executable bits on binaries in bin/ and hooks/.
 """
 import os
+import plistlib
+import shutil
 import sys
 import json
 import re
@@ -15,6 +17,171 @@ import subprocess
 import argparse
 import time
 from pathlib import Path
+
+
+MANAGED_BINS = (
+    "psrw",
+    "ps-skills-sync",
+    "ps-work",
+    "mesh",
+    "mesh-run",
+    "dispatch-agy-worker",
+    "dispatch-codex-worker",
+    "dispatch-cursor-worker",
+    "dispatch-worker",
+    "dispatch-thinker",
+    "jev-gate",
+    "vault-distill",
+    "ps-skills-doctor",
+    "ps-plugin-bridge",
+    "sync-agent-rules",
+    "ratchet",
+)
+
+
+def check_managed_links(home, issues, skip_dangling=None):
+    skip = skip_dangling or set()
+    candidates = []
+    for base_dir in (
+        home / ".claude" / "skills",
+        home / ".gemini" / "config" / "skills",
+        home / ".codex" / "skills",
+        home / ".cursor" / "skills",
+        home / ".agents" / "skills",
+        home / ".claude" / "hooks",
+        home / ".gemini" / "config" / "hooks",
+    ):
+        if base_dir.is_dir():
+            candidates.extend(sorted(base_dir.iterdir()))
+    candidates.append(home / ".claude" / "ps-release-workflow")
+    for bin_dir in (home / ".local" / "bin", home / ".gemini" / "antigravity-cli" / "bin"):
+        for name in MANAGED_BINS:
+            candidates.append(bin_dir / name)
+
+    seen = set()
+    for item in candidates:
+        if item in seen or not item.is_symlink():
+            continue
+        seen.add(item)
+        raw = os.readlink(item)
+        if not item.exists():
+            if item not in skip:
+                issues.append(f"Dangling live link: {item} -> {raw} (run install.sh from main checkout)")
+            continue
+        resolved = str(item.resolve())
+        if "/.claude/worktrees/" in resolved or ".claude/worktrees/" in raw:
+            issues.append(f"Live link resolves into a worktree: {item} -> {raw} (run install.sh from main checkout)")
+
+
+def check_vault_distill_plist(home, issues, launchctl_print=None):
+    plist = home / "Library" / "LaunchAgents" / "local.vault-distill.plist"
+    if not plist.exists() and not plist.is_symlink():
+        return
+    if plist.is_symlink() and not plist.exists():
+        issues.append(f"vault-distill plist is a dangling symlink: {plist}")
+        return
+
+    lint_failed = False
+    if shutil.which("plutil"):
+        try:
+            proc = subprocess.run(["plutil", "-lint", str(plist)], capture_output=True, text=True, timeout=5)
+        except (OSError, subprocess.SubprocessError) as exc:
+            issues.append(f"vault-distill plist fails plutil -lint: {plist} ({exc})")
+            lint_failed = True
+        else:
+            if proc.returncode != 0:
+                detail = (proc.stdout or proc.stderr).strip()
+                issues.append(f"vault-distill plist fails plutil -lint: {plist} ({detail})")
+                lint_failed = True
+
+    try:
+        raw_bytes = plist.read_bytes()
+    except OSError as exc:
+        issues.append(f"vault-distill plist unreadable: {plist} ({exc})")
+        return
+
+    raw_text = raw_bytes.decode("utf-8", errors="ignore").lstrip()
+    if raw_text.startswith(("{", "[")):
+        try:
+            json.loads(raw_text)
+        except ValueError:
+            pass
+        else:
+            issues.append(f"vault-distill plist is JSON instead of XML plist: {plist} (run bin/install-schedule.sh)")
+            return
+
+    try:
+        data = plistlib.loads(raw_bytes)
+    except Exception as exc:
+        if not lint_failed:
+            issues.append(f"vault-distill plist is invalid: {plist} ({exc})")
+        return
+
+    if not isinstance(data, dict):
+        issues.append(f"vault-distill plist root is not a dict: {plist}")
+        return
+
+    label = data.get("Label")
+    has_label = isinstance(label, str) and bool(label.strip())
+    if not has_label:
+        issues.append(f"vault-distill plist lacks Label: {plist}")
+
+    prog_key = data.get("Program")
+    prog_args = data.get("ProgramArguments")
+    plist_program = None
+    if isinstance(prog_key, str) and prog_key.strip():
+        plist_program = prog_key.strip()
+    elif (
+        isinstance(prog_args, list)
+        and prog_args
+        and isinstance(prog_args[0], str)
+        and prog_args[0].strip()
+    ):
+        plist_program = prog_args[0].strip()
+
+    if plist_program is None:
+        issues.append(f"vault-distill plist lacks ProgramArguments or Program: {plist}")
+
+    if not (has_label and plist_program is not None):
+        return
+
+    prog_path = Path(plist_program)
+    if not prog_path.is_file():
+        issues.append(f"vault-distill plist program does not exist: {plist_program}")
+    elif not os.access(prog_path, os.X_OK):
+        issues.append(f"vault-distill plist program is not executable: {plist_program}")
+
+    if launchctl_print is None:
+        if not shutil.which("launchctl"):
+            return
+        try:
+            proc = subprocess.run(
+                ["launchctl", "print", f"gui/{os.getuid()}/{label}"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            issues.append(f"vault-distill plist present but job not loaded ({label}: {exc})")
+            return
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout).strip()
+            suffix = f": {detail}" if detail else ""
+            issues.append(f"vault-distill plist present but job not loaded ({label}{suffix})")
+            return
+        launchctl_print = proc.stdout
+
+    match = re.search(r"^\s*program\s*=\s*(.+?)\s*$", launchctl_print, re.M)
+    if not match:
+        issues.append(
+            f"vault-distill plist program ({plist_program}) differs from launchctl print (no program = line found)"
+        )
+    else:
+        loaded_program = match.group(1).strip()
+        if loaded_program != plist_program:
+            issues.append(
+                f"vault-distill plist program ({plist_program}) differs from launchctl print ({loaded_program})"
+            )
 
 
 def check_vault_recall(home, issues, warnings):
@@ -181,6 +348,7 @@ def main():
                     warnings.append(f"Binary not linked in agy CLI bin: {target_b} (run with --fix)")
 
     # 4. Check broken symlinks in ~/.claude/skills, ~/.gemini/config/skills, and ~/.agents/skills
+    reported_broken = set()
     for name, base_path in [
         ("claude", home / ".claude" / "skills"),
         ("gemini", home / ".gemini" / "config" / "skills"),
@@ -190,6 +358,7 @@ def main():
             for item in sorted(base_path.iterdir()):
                 if item.is_symlink() and not item.exists():
                     target = os.readlink(item)
+                    reported_broken.add(item)
                     if args.fix:
                         try:
                             item.unlink()
@@ -314,6 +483,8 @@ def main():
                 else:
                     warnings.append(f"T3 Antigravity provider missing hooks.json: {t3_hooks_json} (run with --fix)")
 
+    check_managed_links(home, issues, skip_dangling=reported_broken)
+    check_vault_distill_plist(home, issues)
     check_vault_recall(home, issues, warnings)
     check_vault_distill(home, issues, warnings)
 

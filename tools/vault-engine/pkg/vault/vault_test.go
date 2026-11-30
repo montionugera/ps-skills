@@ -262,6 +262,33 @@ Old auth flow.
 	}
 }
 
+func TestCommitUpdatesArrayFrontmatter(t *testing.T) {
+	root := setupTestVault(t)
+	engine := NewVaultEngine(root)
+	inboxFile := filepath.Join(root, "_inbox/human/array-idea.md")
+	if err := os.WriteFile(inboxFile, []byte("---\ntitle: Array test\ntags: [probation, auto-distilled]\n---\nBody"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	id, err := engine.IngestFile(inboxFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, err := engine.ReadRecord(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.CommitRecord(CommitRequest{RecordID: id, ExpectedSHA256: env.SHA256, Actor: "test", Updates: map[string]interface{}{"tags": []interface{}{"auto-distilled"}}}); err != nil {
+		t.Fatal(err)
+	}
+	updated, err := engine.ReadRecord(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(updated.Frontmatter["tags"]) != "[auto-distilled]" {
+		t.Fatalf("tags: %v", updated.Frontmatter["tags"])
+	}
+}
+
 func TestBC08_OptimisticConcurrencyCommit(t *testing.T) {
 	root := setupTestVault(t)
 	engine := NewVaultEngine(root)
@@ -515,5 +542,105 @@ func TestPublishKnowledgeRefusesExistingPathOrID(t *testing.T) {
 				t.Fatalf("a refused publish wrote an event: %v", err)
 			}
 		})
+	}
+}
+
+func TestFindRecordPathKnowledgeRequiresExactFrontmatterID(t *testing.T) {
+	root := setupTestVault(t)
+	engine := NewVaultEngine(root)
+	dir := filepath.Join(root, "04_Knowledge", "concepts")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	longer := filepath.Join(dir, "KNOW-foo-bar.md")
+	exact := filepath.Join(dir, "KNOW-foo.md")
+	if err := os.WriteFile(longer, []byte("---\nschema: knowledge/v1\nid: KNOW-foo-bar\nkind: knowledge\ntitle: Longer\nstatus: active\n---\n\nbody\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(exact, []byte("---\nschema: knowledge/v1\nid: KNOW-foo\nkind: knowledge\ntitle: Exact\nstatus: active\n---\n\nbody\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := engine.FindRecordPath("KNOW-foo")
+	if err != nil {
+		t.Fatalf("FindRecordPath(KNOW-foo) failed: %v", err)
+	}
+	if got != exact {
+		t.Fatalf("FindRecordPath(KNOW-foo) = %s, want %s", got, exact)
+	}
+	if _, err := engine.FindRecordPath("KNOW-fo"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("FindRecordPath(KNOW-fo) = %v, want ErrNotFound", err)
+	}
+}
+
+func TestArchiveKnowledgeMovesAutoDistilledProbationAndRefusesOthers(t *testing.T) {
+	root := setupTestVault(t)
+	engine := NewVaultEngine(root)
+	dir := filepath.Join(root, "04_Knowledge", "concepts")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	writeNote := func(name, id, tags string) string {
+		p := filepath.Join(dir, name)
+		content := fmt.Sprintf("---\nschema: knowledge/v1\nid: %s\nkind: knowledge\ntitle: %s\nstatus: active\ntags: %s\n---\n\nLesson body.\n", id, id, tags)
+		if err := os.WriteFile(p, []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	both := writeNote("auto.md", "KNOW-auto", "[auto-distilled, probation]")
+	onlyProb := writeNote("human.md", "KNOW-human", "[probation]")
+	onlyAuto := writeNote("graduated.md", "KNOW-graduated", "[auto-distilled]")
+	existing := writeNote("dup.md", "KNOW-dup", "[auto-distilled, probation]")
+	if err := os.MkdirAll(filepath.Join(root, "_archive", "knowledges"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "_archive", "knowledges", "dup.md"), []byte("taken\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.RebuildIndexes(); err != nil {
+		t.Fatal(err)
+	}
+
+	relDest, err := engine.ArchiveKnowledge("KNOW-auto", "agent-distiller")
+	if err != nil {
+		t.Fatalf("ArchiveKnowledge(KNOW-auto) failed: %v", err)
+	}
+	if relDest != "_archive/knowledges/auto.md" {
+		t.Fatalf("relDest = %q, want _archive/knowledges/auto.md", relDest)
+	}
+	if _, err := os.Stat(both); !os.IsNotExist(err) {
+		t.Fatalf("source note still exists after archive")
+	}
+	archivedBytes, err := os.ReadFile(filepath.Join(root, relDest))
+	if err != nil {
+		t.Fatalf("archived note missing: %v", err)
+	}
+	fm, _, err := engine.ParseMarkdown(string(archivedBytes))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fm["status"] != "archived" || fm["archived_at"] == "" || fm["archived_at"] == nil {
+		t.Fatalf("unexpected archived frontmatter: %+v", fm)
+	}
+	idxData, _ := os.ReadFile(filepath.Join(root, "_meta", "indexes", "knowledge.jsonl"))
+	if strings.Contains(string(idxData), "KNOW-auto") {
+		t.Fatalf("archived note still present in knowledge.jsonl")
+	}
+
+	for _, tc := range []struct {
+		id   string
+		path string
+		want error
+	}{
+		{"KNOW-human", onlyProb, ErrValidation},
+		{"KNOW-graduated", onlyAuto, ErrValidation},
+		{"KNOW-dup", existing, ErrExists},
+	} {
+		if _, err := engine.ArchiveKnowledge(tc.id, "agent-distiller"); !errors.Is(err, tc.want) {
+			t.Fatalf("ArchiveKnowledge(%s) err = %v, want %v", tc.id, err, tc.want)
+		}
+		if _, err := os.Stat(tc.path); err != nil {
+			t.Fatalf("refused note %s was moved or deleted: %v", tc.id, err)
+		}
 	}
 }

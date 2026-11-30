@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"sort"
 	"strconv"
@@ -742,6 +743,128 @@ func (v *VaultEngine) ArchiveRecord(recordID, kind string) (string, error) {
 	return destPath, nil
 }
 
+func hasAllTags(raw interface{}, required ...string) bool {
+	present := map[string]bool{}
+	switch list := raw.(type) {
+	case []interface{}:
+		for _, item := range list {
+			if s, ok := item.(string); ok {
+				present[s] = true
+			}
+		}
+	case []string:
+		for _, s := range list {
+			present[s] = true
+		}
+	}
+	for _, want := range required {
+		if !present[want] {
+			return false
+		}
+	}
+	return true
+}
+
+func (v *VaultEngine) ArchiveKnowledge(recordID, actor string) (string, error) {
+	if recordID == "" || recordID == "." || recordID == ".." || strings.ContainsAny(recordID, `/\`) {
+		return "", fmt.Errorf("%w: invalid record id %q", ErrValidation, recordID)
+	}
+	if actor == "" {
+		return "", fmt.Errorf("%w: actor is required", ErrValidation)
+	}
+	guardsDir := filepath.Join(v.Root, "_meta", "guards")
+	if err := os.MkdirAll(guardsDir, 0755); err != nil {
+		return "", err
+	}
+	guardFile := filepath.Join(guardsDir, fmt.Sprintf("%s.guard", recordID))
+	fd, err := syscall.Open(guardFile, syscall.O_CREAT|syscall.O_RDWR, 0644)
+	if err != nil {
+		return "", fmt.Errorf("opening archive guard: %w", err)
+	}
+	defer func() { _ = syscall.Close(fd) }()
+	if err := syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		return "", fmt.Errorf("%w: operation in progress by another process", ErrLockContention)
+	}
+	defer func() { _ = syscall.Flock(fd, syscall.LOCK_UN) }()
+
+	env, err := v.ReadRecord(recordID)
+	if err != nil {
+		return "", err
+	}
+	relSrc := filepath.ToSlash(env.Path)
+	if !strings.HasPrefix(relSrc, "04_Knowledge/") {
+		return "", fmt.Errorf("%w: %s is not under 04_Knowledge/", ErrValidation, recordID)
+	}
+	if !hasAllTags(env.Frontmatter["tags"], "auto-distilled", "probation") {
+		return "", fmt.Errorf("%w: %s requires both auto-distilled and probation tags to archive", ErrValidation, recordID)
+	}
+
+	fm := env.Frontmatter
+	now := time.Now().UTC().Format(time.RFC3339)
+	fm["status"] = "archived"
+	fm["archived_at"] = time.Now().Format("2006-01-02")
+	fm["updated"] = now
+
+	serialized, err := v.SerializeMarkdown(fm, env.Body)
+	if err != nil {
+		return "", err
+	}
+	destDir := filepath.Join(v.Root, "_archive", "knowledges")
+	if err := os.MkdirAll(destDir, 0755); err != nil {
+		return "", err
+	}
+	destPath := filepath.Join(destDir, filepath.Base(env.Path))
+	f, err := os.OpenFile(destPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644)
+	if errors.Is(err, fs.ErrExist) {
+		return "", fmt.Errorf("%w: %s", ErrExists, destPath)
+	}
+	if err != nil {
+		return "", fmt.Errorf("write archived knowledge: %w", err)
+	}
+	if _, err := f.WriteString(serialized); err != nil {
+		_ = f.Close()
+		_ = os.Remove(destPath)
+		return "", fmt.Errorf("write archived knowledge: %w", err)
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		_ = os.Remove(destPath)
+		return "", fmt.Errorf("sync archived knowledge: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(destPath)
+		return "", fmt.Errorf("close archived knowledge: %w", err)
+	}
+
+	targetPath := filepath.Join(v.Root, env.Path)
+	if err := os.Remove(targetPath); err != nil {
+		_ = os.Remove(destPath)
+		return "", fmt.Errorf("remove archived source: %w", err)
+	}
+
+	relDest := filepath.ToSlash(filepath.Join("_archive", "knowledges", filepath.Base(env.Path)))
+	eventDir := filepath.Join(v.Root, "_meta", "events", time.Now().UTC().Format("2006/01"))
+	_ = os.MkdirAll(eventDir, 0755)
+	eventPath := filepath.Join(eventDir, fmt.Sprintf("%d-%s.json", time.Now().UnixNano(), actor))
+	audit := AuditEvent{
+		RecordID:  recordID,
+		AgentID:   actor,
+		Timestamp: now,
+		Diff: map[string]interface{}{
+			"action": "archive_knowledge",
+			"from":   relSrc,
+			"to":     relDest,
+		},
+	}
+	auditData, _ := json.MarshalIndent(audit, "", "  ")
+	_ = os.WriteFile(eventPath, auditData, 0644)
+
+	if err := v.RebuildIndexes(); err != nil {
+		return relDest, err
+	}
+	return relDest, nil
+}
+
 func (v *VaultEngine) GetProjectsForArea(areaID string) ([]map[string]interface{}, error) {
 	var projects []map[string]interface{}
 	projectsDir := filepath.Join(v.Root, "02_Projects")
@@ -840,7 +963,7 @@ func (v *VaultEngine) FindRecordPath(recordID string) (string, error) {
 				return nil
 			}
 			base := filepath.Base(path)
-			if strings.HasPrefix(base, recordID) {
+			if !strings.HasPrefix(recordID, "KNOW-") && strings.HasPrefix(base, recordID) {
 				foundPath = path
 				return filepath.SkipAll
 			}
@@ -1099,7 +1222,7 @@ func (v *VaultEngine) CommitRecord(req CommitRequest) error {
 	fm := env.Frontmatter
 	diff := make(map[string]interface{})
 	for k, newVal := range req.Updates {
-		if fm[k] != newVal {
+		if !reflect.DeepEqual(fm[k], newVal) {
 			diff[k] = newVal
 			fm[k] = newVal
 		}

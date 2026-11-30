@@ -49,6 +49,10 @@ files sourced from outside the tree. For any of those use `--no-gate-cache`. Mor
 is missing, promote refuses — it never silently skips. `--allow-missing-gate2`
 proceeds UNVERIFIED, for repos that never had one.
 
+The stamped template leaves its slots empty. In a repo whose CI is the source of truth for
+its test commands, point the slot at one script that CI also calls (ps-skills does this with
+`scripts/ci.sh all`) so Gate 2 cannot drift from CI.
+
 `--deploy` (local prod-style deploy) is opt-in and repo-specific. It runs from the
 `_release` worktree, because the shared local DB may already be migrated ahead of
 `main` by the release's own migrations. `ship`'s post-merge deploy never
@@ -253,6 +257,8 @@ clean up.
     F-NNN-<slug>/                     # claimed feature worktree (owner marker)
 ```
 
+Live tools, skills, and hooks are linked **only by `install.sh` from the main checkout** — never `ln -s` into a worktree under `.claude/worktrees/`, because promote and cleanup delete those directories and break live symlinks. Running `install.sh` from a worktree still resolves the main checkout and repairs any dangling or worktree-targeted managed links.
+
 ### Epics in the catalogs
 
 Absent `epic` key means a legacy entry; nothing is migrated and every predicate
@@ -376,5 +382,8 @@ implements automated absorption from `main` into `release/<v>` under **Option D 
   true. A fresh claim is cut from `main`, so its own spec and plan appear only after the
   sync. `--reopen` always reports `needs_sync: false`.
 - **`psrw status`**: Checks cached ref (without network fetch) and warns if `release/<v>` is behind `origin/main`.
-- **`psrw hotfix`**: Checklist prints step 8 hint pointing to auto-sync and `psrw sync-main` when release is in progress.
+- **`psrw hotfix`**: Runs `git fetch origin main` and cuts `hotfix/<slug>` from `origin/main`, never from
+  local `main`. Local `main` commits not on `origin/main` are listed as a warning and stay out of the
+  branch. If the fetch fails (no remote, offline) it exits non-zero and creates no worktree or branch.
+  Checklist prints step 8 hint pointing to auto-sync and `psrw sync-main` when release is in progress.
 

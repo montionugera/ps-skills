@@ -29,7 +29,7 @@ from lib.catalog import (
     mark_promoted,
     update_entry,
 )
-from lib.git_ops import commit_all
+from lib.git_ops import commit_paths
 from lib.repo import find_repo_root, is_ps_release_workflow_repo
 from lib.slug import slugify
 from lib.state import file_lock, mutate_state
@@ -378,7 +378,8 @@ def promote_idea_to_refined(repo: Path, idea_id: str, *,
 
             mark_promoted(idea_cat, idea_id=idea_id, refined_id=feat["id"])
 
-            commit_all(wt, f"chore(backlog): promote {idea_id} → {feat['id']} {idea['title']}")
+            commit_paths(wt, f"chore(backlog): promote {idea_id} → {feat['id']} {idea['title']}",
+                         [idea_folder, idea_cat, folder, ref_cat])
         except BaseException:
             def drop_minted(entries: list) -> list:
                 return [e for e in entries if e.get("id") != feat["id"]]

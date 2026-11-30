@@ -52,7 +52,7 @@ Only `place` is required (lower-case letters, digits and `-`, up to 63 character
 
 ### What a save does
 
-`commit`, `ingest`, `capture` and `publish-knowledge` each run as one locked step: take the folder lock, settle anything an interrupted run left, get the newest version, run the operation, check size and type of what it wrote, record exactly those files as `<actor>@<place>`, send, and if the answer is unclear ask the shared copy. If another place got in first, the step undoes its own save, rebuilds the indexes and tries again. `max_retries` (5 by default) is the total number of tries, the first one included. With a sync config, `ingest` only accepts a file that is already inside `_inbox/`.
+`commit`, `ingest`, `capture`, `publish-knowledge` and `archive-knowledge` each run as one locked step: take the folder lock, settle anything an interrupted run left, get the newest version, run the operation, check size and type of what it wrote, record exactly those files as `<actor>@<place>`, send, and if the answer is unclear ask the shared copy. If another place got in first, the step undoes its own save, rebuilds the indexes and tries again. `max_retries` (5 by default) is the total number of tries, the first one included. With a sync config, `ingest` only accepts a file that is already inside `_inbox/`. `archive-knowledge <record_id> <actor>` archives a knowledge note under `04_Knowledge/` only when it carries both `auto-distilled` and `probation`, moving it to `_archive/knowledges/` with `status: archived` and `archived_at` and rebuilding indexes.
 
 The last stdout line is always one of:
 

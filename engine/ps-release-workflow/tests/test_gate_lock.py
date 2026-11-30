@@ -4,6 +4,8 @@ import pytest
 
 from lib import gate_lock
 
+REAL_AUTO_SLOTS = gate_lock._auto_slots
+
 
 def test_second_holder_times_out_when_only_one_slot(tmp_path, monkeypatch):
     monkeypatch.setattr(gate_lock, "LOCK_DIR", tmp_path)
@@ -53,7 +55,84 @@ def test_slot_released_when_body_raises(tmp_path, monkeypatch):
         pass
 
 
-@pytest.mark.parametrize("raw,expected", [("0", 1), ("-3", 1), ("abc", 2), ("", 2), ("4", 4)])
+@pytest.mark.parametrize("raw,expected", [("0", 1), ("-3", 1), ("abc", 3), ("", 3), ("4", 4), ("1", 1)])
 def test_slots_env_is_validated(monkeypatch, raw, expected):
+    monkeypatch.setattr(gate_lock, "_auto_slots", lambda: (3, "auto"))
     monkeypatch.setenv("PSRW_GATE_SLOTS", raw)
     assert gate_lock._slots_from_env() == expected
+
+
+def _real_auto(monkeypatch, *, booted, swap):
+    monkeypatch.setattr(gate_lock, "_auto_slots", REAL_AUTO_SLOTS)
+    monkeypatch.delenv("PSRW_GATE_SLOTS", raising=False)
+    monkeypatch.setattr(gate_lock, "_simulator_booted", lambda: booted)
+    monkeypatch.setattr(gate_lock, "_swap_used_fraction", lambda: swap)
+    monkeypatch.setattr(gate_lock, "_announced", False)
+
+
+@pytest.mark.parametrize("booted,swap,expected", [
+    (True, 0.1, 1),
+    (False, 0.71, 1),
+    (False, 0.70, 2),
+    (False, None, 2),
+    (True, None, 1),
+])
+def test_auto_slots_follow_memory_pressure(monkeypatch, capsys, booted, swap, expected):
+    _real_auto(monkeypatch, booted=booted, swap=swap)
+    assert gate_lock._slots_from_env() == expected
+    assert gate_lock._slots_from_env() == expected
+    err = capsys.readouterr().err
+    assert err.count("[gate-lock]") == 1, "the choice must be printed exactly once"
+    assert f"{expected} gate slot(s)" in err
+
+
+def test_explicit_env_beats_memory_pressure(monkeypatch, capsys):
+    _real_auto(monkeypatch, booted=True, swap=0.99)
+    monkeypatch.setenv("PSRW_GATE_SLOTS", "2")
+    assert gate_lock._slots_from_env() == 2
+    assert "PSRW_GATE_SLOTS" in capsys.readouterr().err
+
+
+def test_macos_swapusage_is_parsed(monkeypatch):
+    out = "total = 10240.00M  used = 9137.56M  free = 1102.44M  (encrypted)\n"
+    monkeypatch.setattr(gate_lock.sys, "platform", "darwin")
+    monkeypatch.setattr(gate_lock.subprocess, "run",
+                        lambda *a, **k: gate_lock.subprocess.CompletedProcess(a, 0, out, ""))
+    assert gate_lock._swap_used_fraction() == pytest.approx(9137.56 / 10240.0)
+
+
+def test_macos_zero_swap_is_unknown(monkeypatch):
+    out = "total = 0.00M  used = 0.00M  free = 0.00M  (encrypted)\n"
+    monkeypatch.setattr(gate_lock.sys, "platform", "darwin")
+    monkeypatch.setattr(gate_lock.subprocess, "run",
+                        lambda *a, **k: gate_lock.subprocess.CompletedProcess(a, 0, out, ""))
+    assert gate_lock._swap_used_fraction() is None
+
+
+def test_linux_meminfo_swap_is_parsed(monkeypatch, tmp_path):
+    meminfo = tmp_path / "meminfo"
+    meminfo.write_text("MemTotal: 100 kB\nSwapTotal:   1000 kB\nSwapFree:     200 kB\n")
+    real_path = gate_lock.Path
+    monkeypatch.setattr(gate_lock.sys, "platform", "linux")
+    monkeypatch.setattr(gate_lock, "Path", lambda p: meminfo if p == "/proc/meminfo" else real_path(p))
+    assert gate_lock._swap_used_fraction() == pytest.approx(0.8)
+
+
+def test_booted_simulator_is_detected(monkeypatch):
+    out = "== Devices ==\n-- iOS 26.5 --\n    iPhone 17 (ABC-123) (Booted)\n"
+    monkeypatch.setattr(gate_lock.shutil, "which", lambda _: "/usr/bin/xcrun")
+    monkeypatch.setattr(gate_lock.subprocess, "run",
+                        lambda *a, **k: gate_lock.subprocess.CompletedProcess(a, 0, out, ""))
+    assert gate_lock._simulator_booted() is True
+
+
+def test_no_xcrun_means_no_simulator(monkeypatch):
+    monkeypatch.setattr(gate_lock.shutil, "which", lambda _: None)
+    assert gate_lock._simulator_booted() is False
+
+
+def test_invalid_env_is_named_in_the_announcement(monkeypatch, capsys):
+    _real_auto(monkeypatch, booted=False, swap=0.1)
+    monkeypatch.setenv("PSRW_GATE_SLOTS", "two")
+    assert gate_lock._slots_from_env() == 2
+    assert "ignored invalid PSRW_GATE_SLOTS='two'" in capsys.readouterr().err

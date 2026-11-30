@@ -4,12 +4,14 @@ from pathlib import Path as _Path
 _sys.path.insert(0, str(_Path(__file__).resolve().parent.parent))
 
 import json
+import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 from lib.backlog_paths import read_release_state
-from lib.git_ops import add_worktree_new_branch
+from lib.git_ops import add_worktree_new_branch, delete_branch_local, remove_worktree
 from lib.repo import find_repo_root
 from lib.slug import slugify
 
@@ -18,8 +20,20 @@ class HotfixTargetExistsError(Exception):
     """The sibling worktree directory already exists."""
 
 
+class HotfixWorktreeError(Exception):
+    """The hotfix branch or worktree could not be created; nothing is left behind."""
+
+
+class HotfixFetchError(Exception):
+    """`git fetch origin main` failed, so there is no trustworthy base to branch from."""
+
+
 def create_hotfix_worktree(repo: Path, desc: str) -> dict:
-    """Create ../<repo>-hotfix-<slug> on branch hotfix/<slug>, cut from main.
+    """Create ../<repo>-hotfix-<slug> on branch hotfix/<slug>, cut from origin/main.
+
+    Fetches first and fails closed (nothing created) if the fetch fails, so
+    unpushed or stale local main commits never ride into the hotfix PR.
+    Returns `unpushed`: local-main commits not on origin/main (None if that check failed).
 
     A sibling — NOT .claude/worktrees/ — because the guard blocks the main
     checkout by filesystem location regardless of branch name, and
@@ -35,8 +49,51 @@ def create_hotfix_worktree(repo: Path, desc: str) -> dict:
             f"{target} already exists — reuse it, or pick a different description"
         )
 
-    add_worktree_new_branch(repo, target, branch, "main")
-    return {"branch": branch, "worktree": str(target), "created": True}
+    try:
+        fetch = subprocess.run(
+            ["git", "fetch", "origin", "+refs/heads/main:refs/remotes/origin/main"],
+            cwd=repo, capture_output=True, text=True, timeout=60,
+            env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+        )
+    except subprocess.TimeoutExpired:
+        raise HotfixFetchError(
+            "git fetch origin main timed out after 60s — refusing to branch from a possibly stale base"
+        ) from None
+    if fetch.returncode != 0:
+        raise HotfixFetchError(
+            f"git fetch origin main failed — refusing to branch from a possibly stale base: "
+            f"{fetch.stderr.strip()}"
+        )
+    log = _run(["git", "log", "--oneline", "origin/main..main"], repo)
+    unpushed = log.stdout.splitlines() if log.returncode == 0 else None
+
+    try:
+        target.mkdir()
+    except FileExistsError:
+        raise HotfixTargetExistsError(
+            f"{target} already exists — reuse it, or pick a different description"
+        ) from None
+    branch_existed = _run(["git", "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"], repo).returncode == 0
+    try:
+        add_worktree_new_branch(repo, target, branch, "origin/main", no_track=True)
+    except Exception as e:
+        _undo_partial_hotfix(repo, target, branch, delete_branch=not branch_existed)
+        raise HotfixWorktreeError(f"could not create {branch} at {target}: {e}") from e
+    return {"branch": branch, "worktree": str(target), "created": True, "unpushed": unpushed}
+
+
+def _undo_partial_hotfix(repo: Path, target: Path, branch: str, delete_branch: bool) -> None:
+    """Only what this run made: the target it claimed with mkdir, and the branch if it was new."""
+    try:
+        remove_worktree(repo, target, force=True)
+    except Exception:
+        pass
+    shutil.rmtree(target, ignore_errors=True)
+    if delete_branch:
+        try:
+            delete_branch_local(repo, branch)
+        except Exception:
+            pass
 
 
 class HotfixCleanupError(Exception):
@@ -131,14 +188,23 @@ def main() -> int:
 
     try:
         result = create_hotfix_worktree(repo, args.desc)
-    except HotfixTargetExistsError as e:
+    except (HotfixTargetExistsError, HotfixFetchError, HotfixWorktreeError) as e:
         print(f"ERROR: {e}", file=sys.stderr)
         return 1
 
+    if result["unpushed"] is None:
+        print("WARNING: could not check for unpushed local main commits (git log origin/main..main failed)",
+              file=sys.stderr)
+    elif result["unpushed"]:
+        print("WARNING: local main has commits not on origin/main; they are NOT in this hotfix:",
+              file=sys.stderr)
+        for line in result["unpushed"]:
+            print(f"  {line}", file=sys.stderr)
+
     wt = result["worktree"]
-    print(json.dumps({"ok": True, **result}))
+    print(json.dumps({"ok": True, **{k: v for k, v in result.items() if k != "unpushed"}}))
     print(f"\n✅ Hotfix worktree ready: {wt}")
-    print(f"   branch: {result['branch']} (cut from main)\n")
+    print(f"   branch: {result['branch']} (cut from origin/main)\n")
     print("   Remaining steps — this script deliberately does none of them:")
     print(f"     1. cd {wt}")
     print("     2. install deps (a fresh worktree has NO node_modules / venv)")

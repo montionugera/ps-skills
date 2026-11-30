@@ -36,7 +36,7 @@ python3 -m unittest discover -s tests -v
 python3 -m unittest tests.test_dispatch_verify -v    # a single module
 
 # Skill-specific suites
-bash skills/ps-commu-explain/tests/lifecycle_test.sh            # macOS only (BSD stat/lsof)
+bash skills/ps-commu-explain/tests/lifecycle_test.sh            # macOS or Linux (needs lsof)
 python3 -m unittest discover -s skills/ps-interactive-learning-builder/tests -v
 cd skills/ps-commu-explain/assets/template-react && npm ci && npx tsc --noEmit && npm run build
 ```

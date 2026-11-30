@@ -30,7 +30,7 @@ from lib.git_ops import (
     add_worktree,
     add_worktree_new_branch,
     branch_exists,
-    commit_all,
+    commit_paths,
     delete_branch_local,
     is_dirty,
     remove_worktree,
@@ -276,8 +276,9 @@ def claim_feature(
                 e["claimed_at"] = _now()
 
             with file_lock(wt):
-                if update_entry(refined_cat, feature_id, mark_claimed) or is_dirty(wt):
-                    commit_all(wt, f"chore(catalog): claim {feature_id}")
+                update_entry(refined_cat, feature_id, mark_claimed)
+                commit_paths(wt, f"chore(catalog): claim {feature_id}",
+                             [refined_cat, get_backlog_catalog_path(repo, "epic")])
     except BaseException:
         if created_worktree:
             # Best-effort: tear down what this claim created so a retry is clean.
@@ -401,7 +402,7 @@ def resume_feature(repo: Path, feature_id: str, *, owner: str) -> dict:
     mutate_state(claims_file, upsert, default={})
 
     # Catalog stays `claimed`; refresh claimed_by so status shows the real owner.
-    # Commit when the entry changed OR the _release worktree is dirty (M-2): a
+    # Commit the catalog whenever it is dirty (M-2): a
     # previous run that crashed between mutate and commit left the catalog
     # change uncommitted — "no change now" must not strand it forever.
     ahead = release_ahead(repo, branch_name)  # before the reown commit below
@@ -410,8 +411,9 @@ def resume_feature(repo: Path, feature_id: str, *, owner: str) -> dict:
         e["claimed_by"] = owner
 
     with file_lock(wt):
-        if update_entry(refined_cat, feature_id, reown) or is_dirty(wt):
-            commit_all(wt, f"chore(catalog): resume {feature_id} (owner -> {owner})")
+        update_entry(refined_cat, feature_id, reown)
+        commit_paths(wt, f"chore(catalog): resume {feature_id} (owner -> {owner})",
+                     [refined_cat, get_backlog_catalog_path(repo, "epic")])
 
     return {
         "feature": feature_id,

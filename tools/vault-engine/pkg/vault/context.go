@@ -333,8 +333,15 @@ func FormatContext(hits []ContextHit, maxBytes int) string {
 		return strings.ReplaceAll(strings.ReplaceAll(s, "\r", " "), "\n", " ")
 	}
 	for _, h := range hits {
-		line := fmt.Sprintf("- %s | %s | %s | matched: %s | %s\n",
-			h.Entry.ID, clean(h.Entry.Title), clean(h.Entry.Path), strings.Join(h.Matched, ", "), clean(h.Entry.Summary))
+		prefix := ""
+		for _, tag := range h.Entry.Tags {
+			if tag == "probation" {
+				prefix = "[probation: unverified] "
+				break
+			}
+		}
+		line := fmt.Sprintf("- %s%s | %s | %s | matched: %s | %s\n",
+			prefix, h.Entry.ID, clean(h.Entry.Title), clean(h.Entry.Path), strings.Join(h.Matched, ", "), clean(h.Entry.Summary))
 		if b.Len()+len(line)+len(closeTag) > maxBytes {
 			break
 		}

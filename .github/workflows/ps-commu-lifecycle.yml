@@ -1,6 +1,7 @@
 name: ps-commu-explain lifecycle
 
-# macOS minutes cost ~10x Linux; run only when this skill (or this file) changes.
+# Run only when this skill (or this file) changes. Never use GitHub-hosted macos-* runners:
+# the scripts detect GNU vs BSD stat, so Linux covers them.
 on:
   push:
     branches: [main]
@@ -14,10 +15,12 @@ on:
 
 jobs:
   ps-commu-lifecycle:
-    name: ps-commu-explain lifecycle (bash, macOS)
-    runs-on: macos-latest          # scripts use BSD stat/lsof; run on macOS
+    name: ps-commu-explain lifecycle (bash, Linux)
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+      - name: Ensure lsof
+        run: command -v lsof || (sudo apt-get update && sudo apt-get install -y lsof)
       - name: Lifecycle test suite
         run: bash skills/ps-commu-explain/tests/lifecycle_test.sh

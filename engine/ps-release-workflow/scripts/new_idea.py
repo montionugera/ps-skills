@@ -20,7 +20,7 @@ from lib.backlog_paths import (
     get_release_worktree,
 )
 from lib.catalog import add_idea_entry
-from lib.git_ops import commit_all
+from lib.git_ops import commit_paths
 from lib.repo import find_repo_root, is_ps_release_workflow_repo
 from lib.slug import slugify
 from lib.state import file_lock
@@ -110,7 +110,7 @@ def new_idea(repo: Path, title: str) -> dict:
         (folder / "spec.md").write_text(SPEC_TEMPLATE.format(title=title, id=entry["id"]))
         (folder / "research.md").write_text(RESEARCH_TEMPLATE.format(title=title))
 
-        commit_all(wt, f"chore(backlog): add {entry['id']} {title}")
+        commit_paths(wt, f"chore(backlog): add {entry['id']} {title}", [folder, cat])
     return entry
 
 

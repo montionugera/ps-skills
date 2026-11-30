@@ -526,6 +526,10 @@ def test_promote_runs_gate2_when_requested(tmp_repo_with_release: Path, fixed_ow
     promote_release(tmp_repo_with_release, run_gate2=True, run_deploy=False, push=False, use_pr=False)
     # The gate must have ACTUALLY executed, not been silently skipped.
     assert marker.exists(), "integration.sh never ran — Gate 2 was silently skipped"
+    from lib.gate_times import last_runs
+    gate2 = [r for r in last_runs(50) if r["gate"] == "gate2"]
+    assert len(gate2) == 1 and gate2[0]["result"] == "pass" and gate2[0]["feature"] == "release/1.1"
+    assert gate2[0]["repo"] == tmp_repo_with_release.name
 
 
 def test_promote_gate2_failure_aborts_before_push(tmp_repo_with_release: Path, fixed_owner: str):
@@ -538,6 +542,8 @@ def test_promote_gate2_failure_aborts_before_push(tmp_repo_with_release: Path, f
     subprocess.run(["git", "commit", "-am", "broken integ"], cwd=rel_wt, check=True, capture_output=True)
     with pytest.raises(Gate2FailedError):
         promote_release(tmp_repo_with_release, run_gate2=True, run_deploy=False, push=False, use_pr=False)
+    from lib.gate_times import last_runs
+    assert [r["result"] for r in last_runs(50) if r["gate"] == "gate2"] == ["fail"]
     # Aborted BEFORE the merge to main.
     log = subprocess.run(["git", "log", "main", "--oneline"], cwd=tmp_repo_with_release,
                          capture_output=True, text=True).stdout

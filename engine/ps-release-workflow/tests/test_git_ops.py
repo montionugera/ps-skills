@@ -80,6 +80,50 @@ def test_commit_paths_nothing_to_commit_returns_false(tmp_repo: Path):
     assert commit_paths(tmp_repo, "msg", ["keep"]) is False
 
 
+def test_commit_paths_warns_once_naming_the_files_it_left(tmp_repo: Path, capsys):
+    (tmp_repo / "keep.txt").write_text("a")
+    (tmp_repo / "junk.txt").write_text("junk")
+    (tmp_repo / "README.md").write_text("edited\n")
+    commit_paths(tmp_repo, "msg", [tmp_repo / "keep.txt"])
+    warnings = [line for line in capsys.readouterr().err.splitlines() if "WARNING" in line]
+    assert len(warnings) == 1
+    assert "2 unrelated" in warnings[0] and "README.md" in warnings[0] and "junk.txt" in warnings[0]
+    assert "keep.txt" not in warnings[0]
+
+
+def test_commit_paths_no_warning_when_nothing_else_is_dirty(tmp_repo: Path, capsys):
+    (tmp_repo / "keep.txt").write_text("a")
+    commit_paths(tmp_repo, "msg", ["keep.txt"])
+    assert capsys.readouterr().err == ""
+
+
+def test_commit_paths_treats_paths_literally_not_as_globs(tmp_repo: Path):
+    (tmp_repo / "x*").write_text("own")
+    (tmp_repo / "x1").write_text("someone else's")
+    assert commit_paths(tmp_repo, "msg", ["x*"]) is True
+    assert _committed_files(tmp_repo) == ["A\tx*"]
+
+
+def test_commit_paths_warning_lists_at_most_ten_names(tmp_repo: Path, capsys):
+    (tmp_repo / "keep.txt").write_text("a")
+    for i in range(12):
+        (tmp_repo / f"junk{i:02}.txt").write_text("junk")
+    commit_paths(tmp_repo, "msg", ["keep.txt"])
+    err = capsys.readouterr().err
+    assert "12 unrelated" in err and "(+2 more)" in err and "junk11.txt" not in err
+
+
+def test_commit_paths_skips_hooks_unless_verify(tmp_repo: Path):
+    hook = tmp_repo / ".git" / "hooks" / "pre-commit"
+    hook.write_text("#!/bin/sh\nexit 1\n")
+    hook.chmod(0o755)
+    (tmp_repo / "a.txt").write_text("a")
+    assert commit_paths(tmp_repo, "msg", ["a.txt"]) is True
+    (tmp_repo / "b.txt").write_text("b")
+    with pytest.raises(GitError):
+        commit_paths(tmp_repo, "msg", ["b.txt"], verify=True)
+
+
 def test_add_worktree_copies_ignored_caches_and_excludes_claude_state(tmp_repo: Path):
     import shutil
     if not shutil.which("wt"):

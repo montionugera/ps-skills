@@ -1,7 +1,7 @@
 """Run the epic_check hook against an immutable snapshot of the release tree.
 
 The shared _release worktree is mutated by every concurrent ship (merge --no-ff,
-reset --hard HEAD~1, commit_all — ship_current_work_to_release.py:112-145).
+reset --hard HEAD~1, catalog commits — ship_current_work_to_release.py:112-145).
 Running a multi-minute outcome suite there yields false failures, or a pass
 against a tree that is then reset. So the hook runs in a throwaway worktree
 detached at a captured sha, which nothing can move underneath it.
@@ -16,7 +16,7 @@ from pathlib import Path
 from lib.epic import mark_epic_failed, mark_epic_verified
 from lib.git_ops import GitError
 from lib.git_ops import _run as git_run          # NOTE: the public name is `_run`;
-from lib.git_ops import commit_all, is_dirty     # every caller aliases it this way
+from lib.git_ops import commit_paths
 from lib.hooks import HookPathError, resolve_hook
 from lib.state import file_lock
 
@@ -119,6 +119,8 @@ def run_and_record(
     left pinned in 'verifying' forever, with no timeout, recoverable only by
     a human running `psrw epic verify --force`.
     """
+    # The check copies its output into epic_dir; that is this step's file too.
+    own = [epic_cat, *([epic_dir] if epic_dir else [])]
     try:
         rc = run_epic_check(repo, rel_wt, epic_id, features, sha,
                             epic_dir=epic_dir, release_version=release_version)
@@ -129,8 +131,8 @@ def run_and_record(
               file=sys.stderr)
         with file_lock(rel_wt):
             entry = mark_epic_failed(epic_cat, epic_id, release_version, sha=sha)
-            if is_dirty(rel_wt):
-                commit_all(rel_wt, f"chore(epic): {epic_id} verification result (check crashed)")
+            commit_paths(rel_wt, f"chore(epic): {epic_id} verification result (check crashed)",
+                         own)
         return -1, entry
     with file_lock(rel_wt):
         if rc is None or rc == 0:
@@ -141,8 +143,7 @@ def run_and_record(
         # (a stale run losing to a fresher force-reclaim, finding 2/8) or when
         # a concurrent Gate-1 rollback (`reset --hard`) already wiped the
         # uncommitted CAS write and reverted the entry to "open" — either way
-        # the tree can be clean here, and commit_all's `git commit` raises
-        # GitError on nothing-to-commit (finding 3).
-        if is_dirty(rel_wt):
-            commit_all(rel_wt, f"chore(epic): {epic_id} verification result")
+        # the catalog can be clean here; commit_paths then makes no commit
+        # instead of failing on nothing-to-commit (finding 3).
+        commit_paths(rel_wt, f"chore(epic): {epic_id} verification result", own)
     return rc, entry

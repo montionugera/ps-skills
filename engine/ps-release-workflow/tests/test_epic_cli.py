@@ -90,15 +90,15 @@ def test_title_with_colon_is_valid_yaml(tmp_repo_in_release, fixed_owner):
 
 
 def test_open_rolls_back_on_commit_failure(tmp_repo_in_release, fixed_owner, monkeypatch):
-    """A GitError from commit_all must roll back the mint too, not just a
-    write_text failure — commit_all used to run outside the rollback guard."""
+    """A GitError from the commit must roll back the mint too, not just a
+    write_text failure — the commit used to run outside the rollback guard."""
     import scripts.epic as epic_mod
     from lib.git_ops import GitError
 
     def exploding_commit(*a, **kw):
         raise GitError("simulated commit failure")
 
-    monkeypatch.setattr(epic_mod, "commit_all", exploding_commit)
+    monkeypatch.setattr(epic_mod, "commit_paths", exploding_commit)
     repo = tmp_repo_in_release
     with pytest.raises(GitError):
         epic_open(repo, "Multi-account risk limits")
@@ -150,7 +150,7 @@ def test_fanout_rolls_back_on_commit_failure(tmp_repo_in_release, fixed_owner, m
     def exploding_commit(*a, **kw):
         raise GitError("simulated commit failure")
 
-    monkeypatch.setattr(epic_mod, "commit_all", exploding_commit)
+    monkeypatch.setattr(epic_mod, "commit_paths", exploding_commit)
     with pytest.raises(GitError):
         epic_fanout(repo, "E-001", ["a", "b"])
 

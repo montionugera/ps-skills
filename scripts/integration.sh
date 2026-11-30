@@ -76,12 +76,11 @@ require_env() {  # FAIL, never skip, when the real datastore is not configured
 slot_integration_real_datastore() {
   # This repo has no database, so there is no require_env line. Its real data is
   # real git repositories on disk, which these suites create and drive.
-  # Left as manual steps: tools/vault-engine/scripts/sync-harness.sh (about an
-  # hour, fails on a busy machine) and tools/vault-engine/test_e2e.sh.
-  (cd engine/ps-release-workflow && pytest -q)
-  # The root suite imports `engine.*`, so the repo root must be importable
-  # (CI gets this from `python3 -m pytest`).
-  PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}" pytest -q tests
+  # Left as a manual step: tools/vault-engine/scripts/sync-harness.sh (about an
+  # hour, fails on a busy machine); it is not in CI.
+  # scripts/ci.sh is the single source of CI commands, so Gate 2 cannot drift from CI.
+  scripts/ci.sh all
+  # Extras CI lacks:
   (cd tools/vault-engine && go test -count=1 -race -timeout 40m ./...)
 }
 

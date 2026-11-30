@@ -86,3 +86,53 @@ def test_job_default_working_directory_is_used(tmp_path):
     root = repo(tmp_path)
     (root / ".github/workflows/ci.yml").write_text(wf)
     assert check(root) == []
+
+
+def test_ci_sh_commands_cover_files_with_cd_prefix(tmp_path):
+    steps = "\n      - run: scripts/ci.sh t\n"
+    ci_sh = "JOBS=(t)\njob_t() {\n  python3 -m pytest tests -v\n  (cd pkg && pytest -q)\n  (cd go && go test ./...)\n  (cd sh && ./run_test.sh)\n}\n"
+    root = repo(tmp_path, steps=steps, extra={"scripts/ci.sh": ci_sh})
+    assert check(root) == []
+
+
+def test_ci_sh_unittest_fails(tmp_path):
+    ci_sh = "JOBS=(t)\njob_t() {\n  python3 -m unittest discover -s tests\n}\n"
+    errors = check(repo(tmp_path, extra={"scripts/ci.sh": ci_sh}))
+    assert any("scripts/ci.sh" in e and "unittest" in e for e in errors), errors
+
+
+def ci_sh_repo(tmp_path, body, jobs="t"):
+    ci_sh = f"JOBS=({jobs})\njob_t() {{\n{body}\n}}\n"
+    return repo(tmp_path, steps="\n      - run: scripts/ci.sh t\n", extra={"scripts/ci.sh": ci_sh})
+
+
+def test_ci_sh_runner_outside_job_list_does_not_count(tmp_path):
+    errors = check(ci_sh_repo(tmp_path, "  python3 -m pytest tests -v", jobs="other"))
+    assert any("tests/test_a.py" in e for e in errors), errors
+
+
+def test_ci_sh_runner_outside_a_job_body_does_not_count(tmp_path):
+    root = ci_sh_repo(tmp_path, "  true")
+    (root / "scripts/ci.sh").write_text("JOBS=(t)\njob_t() {\n  true\n}\npython3 -m pytest tests -v\n")
+    errors = check(root)
+    assert any("tests/test_a.py" in e for e in errors), errors
+
+
+@pytest.mark.parametrize("line", [
+    "  python3 -m pytest tests -v || echo ignored",
+    "  python3 -m pytest tests -v || exit 0",
+])
+def test_ci_sh_or_on_runner_line_fails(tmp_path, line):
+    errors = check(ci_sh_repo(tmp_path, line))
+    assert any("scripts/ci.sh" in e and "||" in e for e in errors), errors
+
+
+def test_ci_sh_set_plus_e_fails(tmp_path):
+    errors = check(ci_sh_repo(tmp_path, "  set +e\n  python3 -m pytest tests -v"))
+    assert any("set +e" in e for e in errors), errors
+
+
+def test_install_line_chained_with_a_runner_is_not_setup(tmp_path):
+    steps = "\n      - run: pip install x && pytest tests -v || true\n"
+    errors = check(repo(tmp_path, steps=steps))
+    assert any("ignores test failures" in e or "||" in e for e in errors), errors

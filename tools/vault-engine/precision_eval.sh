@@ -16,7 +16,7 @@ for line in open(path):
     # The hook sends the first 2,000 characters and injects at most 2 notes.
     out = subprocess.run([engine, "context", "--query", row["prompt"][:2000], "--limit", "2"],
                          capture_output=True, text=True, check=True).stdout
-    ids = [l[2:].split(" | ", 1)[0] for l in out.splitlines() if l.startswith("- ") and " | " in l]
+    ids = [l[2:].removeprefix("[probation: unverified] ").split(" | ", 1)[0] for l in out.splitlines() if l.startswith("- ") and " | " in l]
     injected += len(ids)
     relevant += sum(i in row["relevant_ids"] for i in ids)
 pct = 100 * relevant / injected if injected else 0

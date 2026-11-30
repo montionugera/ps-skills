@@ -145,3 +145,19 @@ func CaptureOp(e *vault.VaultEngine, key, category, origin, payload string) Op {
 		return string(data) + "\n", nil
 	}}
 }
+
+func ArchiveKnowledgeOp(e *vault.VaultEngine, recordID, actor string) Op {
+	return Op{
+		Name:       "archive-knowledge",
+		Actor:      actor,
+		FailPrefix: "Archive knowledge failed",
+		Key:        "archive:" + shortHash(recordID),
+		Run: func() (string, error) {
+			relDest, err := e.ArchiveKnowledge(recordID, actor)
+			if err != nil {
+				return "", err
+			}
+			return fmt.Sprintf("Archived knowledge note %s to %s\n", recordID, relDest), nil
+		},
+	}
+}

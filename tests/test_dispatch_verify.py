@@ -29,6 +29,23 @@ os.environ["DISPATCH_LAUNCH_GAP"] = "0"
 
 import importlib.machinery
 import importlib.util
+
+
+_SAVED_IGNORE_DISK = None
+
+
+def setUpModule():
+    global _SAVED_IGNORE_DISK
+    _SAVED_IGNORE_DISK = os.environ.get("DISPATCH_IGNORE_DISK")
+    os.environ["DISPATCH_IGNORE_DISK"] = "1"
+
+
+def tearDownModule():
+    if _SAVED_IGNORE_DISK is None:
+        os.environ.pop("DISPATCH_IGNORE_DISK", None)
+    else:
+        os.environ["DISPATCH_IGNORE_DISK"] = _SAVED_IGNORE_DISK
+
 loader = importlib.machinery.SourceFileLoader("dispatch_agy_worker_verify", str(SCRIPT_PATH))
 spec = importlib.util.spec_from_loader("dispatch_agy_worker_verify", loader)
 dispatch_mod = importlib.util.module_from_spec(spec)

@@ -55,7 +55,12 @@ do_sync() {
   fi
   if [[ "$(g rev-parse HEAD)" != "$before" ]]; then
     echo "ps-skills: pulled $(g rev-list --count "$before..HEAD") commit(s)"
-    "$REPO/install.sh" 2>/dev/null | grep -E '^(symlink|copy):' | sed 's/^/ps-skills: new link /'
+    local install_rc
+    "$REPO/install.sh" 2>&1 | grep -E '^(symlink|copy|replace|preserve|skip schedule|Installing launchd schedule|[Ww]arning:|install\.sh:)' | sed 's/^/ps-skills: /'
+    install_rc=${PIPESTATUS[0]}
+    if (( install_rc != 0 )); then
+      echo "ps-skills: warning: install.sh exited with status $install_rc"
+    fi
   fi
   date +%s > "$STATE/last-sync"
   status_line

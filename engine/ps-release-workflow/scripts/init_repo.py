@@ -8,7 +8,7 @@ import os
 import sys
 from pathlib import Path
 
-from lib.git_ops import commit_all
+from lib.git_ops import commit_paths
 from lib.repo import is_ps_release_workflow_repo
 
 
@@ -99,7 +99,7 @@ def init_repo(repo: Path) -> None:
                      "# ps-release-workflow (gitignored state)\n" + "\n".join(additions) + "\n")
 
     # 4. Stamp gate-script templates (unfilled Gate 2 slots fail until filled or n/a)
-    _stamp_gate_templates(repo)
+    stamped = _stamp_gate_templates(repo)
 
     # 5. Install routing convention to ~/.claude/CLAUDE.md (idempotent)
     home = Path(os.environ.get("HOME", str(Path.home())))
@@ -110,7 +110,9 @@ def init_repo(repo: Path) -> None:
             claude_md.write_text(content + ROUTING_BLOCK)
 
     # 6. Commit the opt-in
-    commit_all(repo, "chore: adopt ps-release-workflow")
+    commit_paths(repo, "chore: adopt ps-release-workflow",
+                 [".release.json", ".gitignore", ".claude/idea_backlog", ".claude/refined_backlog",
+                  ".claude/epic_backlog", *stamped])
 
 
 def main() -> int:

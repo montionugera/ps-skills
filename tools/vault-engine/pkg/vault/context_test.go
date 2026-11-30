@@ -339,3 +339,38 @@ func TestContext_QueryMatchingOnlyDigitsAndNoiseReturnsNothing(t *testing.T) {
 		t.Fatalf("expected nothing returned for query with only digits and noise words, got %+v", hits)
 	}
 }
+
+func TestFormatContext_MarksProbationNotes(t *testing.T) {
+	hits := []ContextHit{
+		{
+			Entry: IndexEntry{
+				ID:      "KNOW-prob",
+				Title:   "Probation note",
+				Path:    "04_Knowledge/concepts/prob.md",
+				Tags:    []string{"auto-distilled", "probation"},
+				Summary: "Unverified rule.",
+			},
+			Matched: []string{"probation"},
+		},
+		{
+			Entry: IndexEntry{
+				ID:      "KNOW-grad",
+				Title:   "Graduated note",
+				Path:    "04_Knowledge/concepts/grad.md",
+				Tags:    []string{"auto-distilled"},
+				Summary: "Verified rule.",
+			},
+			Matched: []string{"graduated"},
+		},
+	}
+	out := FormatContext(hits, 2000)
+	if !strings.Contains(out, "- [probation: unverified] KNOW-prob | Probation note |") {
+		t.Fatalf("expected probation prefix in context output, got:\n%s", out)
+	}
+	if !strings.Contains(out, "- KNOW-grad | Graduated note |") {
+		t.Fatalf("expected non-probation note without prefix, got:\n%s", out)
+	}
+	if strings.Contains(out, "[probation: unverified] KNOW-grad") {
+		t.Fatalf("unexpected probation prefix on non-probation note:\n%s", out)
+	}
+}

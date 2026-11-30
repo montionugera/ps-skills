@@ -19,4 +19,5 @@ if os.environ.get("REVIEW_STUB_INVALID") == "1":
     print(json.dumps({"verdict": "maybe"}))
     sys.exit(0)
 print(json.dumps({"verdict": os.environ.get("REVIEW_STUB_VERDICT", "publish"),
-                  "reason": os.environ.get("REVIEW_STUB_REASON", "stub"), "duplicate_of": ""}))
+                  "reason": os.environ.get("REVIEW_STUB_REASON", "stub"), "duplicate_of": "",
+                  "body": os.environ.get("REVIEW_STUB_BODY", "")}))

@@ -54,7 +54,7 @@ def note_lines(block: str) -> list[str]:
 
 
 def note_id(line: str) -> str:
-    return line[2:].split(" | ", 1)[0]
+    return line[2:].removeprefix("[probation: unverified] ").split(" | ", 1)[0]
 
 
 def size(line: str) -> int:

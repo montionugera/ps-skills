@@ -65,7 +65,7 @@ def sync_main(repo: Path, *, strict: bool = False) -> dict:
         kept = False
         try:
             try:
-                rc = _run_precheck(rel_wt)
+                rc = _run_precheck(rel_wt, feature=f"sync-main {branch}")
             except GateFailedError as e:
                 raise GateFailedError(f"{e} — sync of {main_ref} into {branch} rolled back") from e
             if rc is not None and rc != 0:

@@ -18,6 +18,291 @@ from test_vault_distill import DistillCase, load_distill  # noqa: E402
 from test_vault_distill_gemini_api import ANSWER, GeminiStub, reply  # noqa: E402
 
 class TestDraftStage(DistillCase):
+    def test_long_single_word_evidence_is_not_cut_mid_word(self):
+        self.assertEqual(load_distill().evidence_line('x' * 400), '…')
+
+    def test_empty_transcript_does_not_prove_unused(self):
+        path = self.dir / 'empty.jsonl'
+        path.write_text('')
+        self.assertIsNone(load_distill().transcript_uses(path, 'KNOW-x', '04_Knowledge/x.md', 0))
+
+    def test_pre_injection_transcript_does_not_prove_unused(self):
+        path = self.dir / 'old.jsonl'
+        path.write_text(json.dumps({'type': 'user', 'timestamp': '2020-01-01T00:00:00Z',
+                                    'message': {'content': 'Unrelated'}}) + '\n')
+        self.assertIsNone(load_distill().transcript_uses(path, 'KNOW-x', '04_Knowledge/x.md', 2000000000))
+
+    def test_missing_message_does_not_prove_unused(self):
+        path = self.dir / 'incomplete.jsonl'
+        path.write_text(json.dumps({'type': 'assistant', 'timestamp': '2100-01-01T00:00:00Z'}) + '\n')
+        self.assertIsNone(load_distill().transcript_uses(path, 'KNOW-x', '04_Knowledge/x.md', 0))
+
+    def test_missing_text_block_does_not_prove_unused(self):
+        path = self.dir / 'incomplete-block.jsonl'
+        path.write_text(json.dumps({'type': 'assistant', 'timestamp': '2100-01-01T00:00:00Z',
+                                    'message': {'content': [{'type': 'text'}]}}) + '\n')
+        self.assertIsNone(load_distill().transcript_uses(path, 'KNOW-x', '04_Knowledge/x.md', 0))
+
+    def test_empty_content_does_not_prove_unused(self):
+        path = self.dir / 'empty-content.jsonl'
+        path.write_text(json.dumps({'type': 'assistant', 'timestamp': '2100-01-01T00:00:00Z',
+                                    'message': {'content': []}}) + '\n')
+        self.assertIsNone(load_distill().transcript_uses(path, 'KNOW-x', '04_Knowledge/x.md', 0))
+
+    def test_corrupt_usage_is_preserved_and_fails_the_run(self):
+        self.probation_note('KNOW-corrupt', ['auto-distilled', 'probation'])
+        self.injection('KNOW-corrupt', 'sess', int(time.time()))
+        usage = self.home / '.claude/state/vault-recall/usage.json'
+        usage.write_text('{broken')
+        result = self.distill()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(usage.read_text(), '{broken')
+
+    def test_archive_engine_failure_reports_and_retries_next_run(self):
+        note = self.probation_note('KNOW-rebuild', ['auto-distilled', 'probation'])
+        for i in range(10):
+            sid = f'rebuild-{i}'
+            self.injection('KNOW-rebuild', sid, int(time.time()) - 100)
+            self.empty_transcript(sid)
+        first = self.distill(ENGINE_STUB_ARCHIVE_FAIL='1')
+        self.assertNotEqual(first.returncode, 0)
+        self.assertTrue(note.exists())
+        second = self.distill()
+        self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
+        self.assertFalse(note.exists())
+        self.assertGreaterEqual(sum(c[0] == 'archive-knowledge' for c in self.calls(self.dir / 'engine.log')), 2)
+
+    def test_probation_exception_still_saves_report_and_last_run(self):
+        self.probation_note('KNOW-badval', ['auto-distilled', 'probation'])
+        self.injection('KNOW-badval', 'sess-badval', int(time.time()) - 100)
+        usage = self.home / '.claude/state/vault-recall/usage.json'
+        usage.write_text(json.dumps({'KNOW-badval': {'used_sessions': 123}}))
+        result = self.distill()
+        self.assertEqual(result.returncode, 2)
+        self.assertTrue((self.state / 'last-run.json').exists())
+        report = self.report()
+        self.assertIn('probation failed:', report)
+        self.assertIn('KNOW-badval: 1 injections, ? uses', report)
+
+    def test_fix_exceeding_draft_limit_or_failing_engine_validate_is_rejected(self):
+        for sid, mode in [('s-long', 'long'), ('s-invalid', 'invalid')]:
+            self.session(sid, '', VAULT_DISTILL_REVIEW_MAX='0')
+            [(key, _)] = self.by_session(sid)
+            draft = (self.vault / '_inbox/agent/distill' / key).read_text()
+            evidence = draft.split('## Evidence', 1)[1]
+            body = ('x' * 1600 if mode == 'long' else 'Corrected') + '\n\n## Evidence' + evidence
+            self.distill(REVIEW_STUB_VERDICT='fix', REVIEW_STUB_BODY=body,
+                         ENGINE_STUB_VALIDATE_FIXED_FAIL='1' if mode == 'invalid' else '0')
+            self.assertFalse(self.knowledge())
+            self.assertGreaterEqual(self.by_session(sid)[0][1]['tries'], 1)
+
+    def test_fixed_publish_recovers_after_ledger_was_saved_before_crash(self):
+        self.session('s-recover-fix', '', VAULT_DISTILL_REVIEW_MAX='0')
+        [(key, entry)] = self.by_session('s-recover-fix')
+        draft = (self.vault / '_inbox/agent/distill' / key).read_text()
+        body = 'Corrected\n\n## Evidence' + draft.split('## Evidence', 1)[1]
+        vd = load_distill()
+        note = self.vault / '04_Knowledge/concepts' / Path(key).name
+        note.parent.mkdir(parents=True, exist_ok=True)
+        note.write_text(vd.with_probation(draft.split('\n---\n', 1)[0] + '\n---\n' + body))
+        ledger = self.ledger()
+        ledger[key]['fix_body'] = body
+        ledger[key]['reason'] = 'corrected'
+        (self.state / 'drafts.json').write_text(json.dumps(ledger))
+        self.distill()
+        self.assertEqual(self.by_session('s-recover-fix')[0][1]['state'], 'published')
+        self.assertIn('fixed+published', self.report())
+
+    def probation_note(self, nid, tags):
+        path = self.vault / '04_Knowledge' / 'concepts' / f'{nid}.md'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('---\nschema: "knowledge/v1"\nid: "' + nid + '"\nkind: "knowledge"\n'
+                        'status: "active"\ntags: ' + json.dumps(tags) + '\n---\n\nLesson.\n')
+        return path
+
+    def injection(self, nid, sid, ts):
+        state = self.home / '.claude' / 'state' / 'vault-recall'
+        state.mkdir(parents=True, exist_ok=True)
+        with (state / 'injections.jsonl').open('a') as log:
+            log.write(json.dumps({'note_id': nid, 'session_id': sid, 'ts': ts}) + '\n')
+
+    def empty_transcript(self, sid):
+        path = self.home / '.claude' / 'projects' / 'repo' / f'{sid}.jsonl'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({'type': 'assistant', 'timestamp': '2100-01-01T00:00:00Z',
+                                    'message': {'content': 'Unrelated session text.'}}) + '\n')
+
+    def test_probation_use_records_usage_and_commits_untag_after_two_sessions(self):
+        note = self.probation_note('KNOW-used', ['auto-distilled', 'probation'])
+        ts = int(time.time()) - 100
+        self.injection('KNOW-used', 'sess-used-1', ts)
+        self.injection('KNOW-used', 'sess-used-1', ts + 5)
+        t1 = self.home / '.claude' / 'projects' / 'repo' / 'sess-used-1.jsonl'
+        t1.parent.mkdir(parents=True, exist_ok=True)
+        t1.write_text(json.dumps({'type': 'assistant', 'timestamp': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(ts + 10)),
+                                  'message': {'content': [{'type': 'text', 'text': 'See KNOW-used.'}]}}) + '\n')
+        self.distill()
+        usage = json.loads((self.home / '.claude/state/vault-recall/usage.json').read_text())
+        self.assertEqual(usage['KNOW-used']['injections'], 2)
+        self.assertEqual(usage['KNOW-used']['uses'], 1)
+        self.assertIn('probation', note.read_text())
+        self.assertEqual(self.count(self.report(), 'untagged'), 0)
+        self.assertIn('2 injections, 1 uses', self.report())
+
+        self.injection('KNOW-used', 'sess-used-2', ts)
+        t2 = self.home / '.claude' / 'projects' / 'repo' / 'sess-used-2.jsonl'
+        t2.write_text(json.dumps({'type': 'assistant', 'timestamp': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(ts + 10)),
+                                  'message': {'content': [{'type': 'text', 'text': 'Followed 04_Knowledge/concepts/KNOW-used.md.'}]}}) + '\n')
+        self.distill()
+        usage = json.loads((self.home / '.claude/state/vault-recall/usage.json').read_text())
+        self.assertEqual(usage['KNOW-used']['injections'], 3)
+        self.assertEqual(usage['KNOW-used']['uses'], 2)
+        self.assertNotIn('probation', note.read_text())
+        self.assertEqual(self.count(self.report(), 'untagged'), 1)
+        self.assertIn('3 injections, 2 uses', self.report())
+        t1.unlink()
+        t2.unlink()
+        self.distill()
+        self.assertEqual(json.loads((self.home / '.claude/state/vault-recall/usage.json').read_text())['KNOW-used']['uses'], 2)
+
+    def test_probation_archives_unused_auto_notes_only(self):
+        auto = self.probation_note('KNOW-auto', ['auto-distilled', 'probation'])
+        old = self.probation_note('KNOW-old', ['auto-distilled', 'probation'])
+        human = self.probation_note('KNOW-human', ['probation'])
+        now = int(time.time())
+        for i in range(10):
+            self.injection('KNOW-auto', f'auto-{i}', now - 100)
+            self.injection('KNOW-human', f'human-{i}', now - 100)
+            self.empty_transcript(f'auto-{i}')
+            self.empty_transcript(f'human-{i}')
+        self.injection('KNOW-old', 'old', now - 61 * 86400)
+        self.empty_transcript('old')
+        self.distill()
+        self.assertFalse(auto.exists())
+        self.assertFalse(old.exists())
+        self.assertTrue(human.exists())
+        for nid in ('KNOW-auto', 'KNOW-old'):
+            archived = self.vault / '_archive' / 'knowledges' / f'{nid}.md'
+            self.assertTrue(archived.exists())
+            self.assertRegex(archived.read_text(), r'status: ["\']?archived')
+            self.assertIn('archived_at:', archived.read_text())
+        self.assertEqual(self.count(self.report(), 'archived'), 2)
+
+    def test_missing_transcripts_aged_out_vs_recent_undecided_and_report_unknown_uses(self):
+        recent = self.probation_note('KNOW-recent', ['auto-distilled', 'probation'])
+        aged = self.probation_note('KNOW-aged', ['auto-distilled', 'probation'])
+        now = int(time.time())
+        for i in range(10):
+            self.injection('KNOW-recent', f'missing-recent-{i}', now - 100)
+            self.injection('KNOW-aged', f'missing-aged-{i}', now - 61 * 86400)
+        self.distill()
+        self.assertTrue(recent.exists())
+        self.assertFalse(aged.exists())
+        self.assertTrue((self.vault / '_archive/knowledges/KNOW-aged.md').exists())
+        report = self.report()
+        self.assertEqual(self.count(report, 'undecided'), 1)
+        self.assertEqual(self.count(report, 'archived'), 1)
+        self.assertIn('KNOW-recent: 10 injections, ? uses', report)
+        self.assertIn('KNOW-aged: 10 injections, 0 uses', report)
+        self.assertIn(['archive-knowledge', 'KNOW-aged', 'agent-distiller'], self.calls(self.dir / 'engine.log'))
+        # Report prints ? uses for a note with no usage.json entry at all
+        (self.home / '.claude/state/vault-recall/usage.json').unlink()
+        dry_report = self.distill('--dry-run').stdout
+        self.assertIn('KNOW-recent: 10 injections, ? uses', dry_report)
+        self.assertNotIn('KNOW-recent: 10 injections, 0 uses', dry_report)
+
+    def test_incomplete_transcript_copy_does_not_prove_unused(self):
+        note = self.probation_note('KNOW-copies', ['auto-distilled', 'probation'])
+        for i in range(10):
+            sid = f'copy-{i}'
+            self.injection('KNOW-copies', sid, int(time.time()) - 100)
+            self.empty_transcript(sid)
+            broken = self.home / '.claude/projects/other' / f'{sid}.jsonl'
+            broken.parent.mkdir(parents=True, exist_ok=True)
+            broken.write_text('{broken\n')
+        self.distill()
+        self.assertTrue(note.exists())
+
+    def test_malformed_transcript_does_not_prove_unused(self):
+        note = self.probation_note('KNOW-malformed', ['auto-distilled', 'probation'])
+        for i in range(10):
+            sid = f'malformed-{i}'
+            self.injection('KNOW-malformed', sid, int(time.time()) - 100)
+            self.empty_transcript(sid)
+            path = self.home / '.claude/projects/repo' / f'{sid}.jsonl'
+            path.write_text('{broken\n')
+        self.distill()
+        self.assertTrue(note.exists())
+
+    def test_only_later_assistant_whole_token_counts_as_usage(self):
+        vd = load_distill()
+        path = self.dir / 'session.jsonl'
+        ts = int(time.time()) - 100
+        def stamp(offset):
+            return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(ts + offset))
+        path.write_text('\n'.join(json.dumps(row) for row in [
+            {'type': 'assistant', 'timestamp': stamp(-1), 'message': {'content': 'KNOW-x'}},
+            {'type': 'user', 'timestamp': stamp(1), 'message': {'content': 'See KNOW-x and 04_Knowledge/concepts/x.md'}},
+            {'type': 'user', 'timestamp': stamp(1), 'message': {'content': [{'type': 'tool_result', 'content': 'KNOW-x'}]}},
+            {'type': 'system', 'timestamp': stamp(1), 'message': {'content': 'KNOW-x'}},
+            {'type': 'assistant', 'isCompactSummary': True, 'timestamp': stamp(1), 'message': {'content': 'KNOW-x'}},
+            {'type': 'assistant', 'isMeta': True, 'timestamp': stamp(1), 'message': {'content': 'KNOW-x'}},
+            {'type': 'assistant', 'timestamp': stamp(2), 'message': {'content': 'See KNOW-x-bar and 04_Knowledge/concepts/x.md.bak'}},
+        ]))
+        self.assertIs(vd.transcript_uses(path, 'KNOW-x', '04_Knowledge/concepts/x.md', ts), False)
+        path_id = self.dir / 'session-id.jsonl'
+        path_id.write_text(path.read_text() + '\n' + json.dumps({
+            'type': 'assistant', 'timestamp': stamp(3), 'message': {'content': 'Applied `KNOW-x`.'}}))
+        self.assertIs(vd.transcript_uses(path_id, 'KNOW-x', '04_Knowledge/concepts/x.md', ts), True)
+        path_rel = self.dir / 'session-rel.jsonl'
+        path_rel.write_text(path.read_text() + '\n' + json.dumps({
+            'type': 'assistant', 'timestamp': stamp(3), 'message': {'content': 'See 04_Knowledge/concepts/x.md.'}}))
+        self.assertIs(vd.transcript_uses(path_rel, 'KNOW-x', '04_Knowledge/concepts/x.md', ts), True)
+
+    def test_self_referencing_draft_or_fix_body_is_rejected_as_failed_try(self):
+        for sid, mode in [('s-self-id', 'draft-id'), ('s-self-path', 'draft-path'),
+                          ('s-fix-id', 'fix-id'), ('s-fix-path', 'fix-path')]:
+            with self.subTest(mode=mode):
+                self.session(sid, '', VAULT_DISTILL_REVIEW_MAX='0')
+                [(key, _)] = self.by_session(sid)
+                draft_path = self.vault / '_inbox' / 'agent' / 'distill' / key
+                draft = draft_path.read_text()
+                nid = re.search(r'^id:\s*"?([^"\n]+)"?', draft, re.M).group(1)
+                rel = f'04_Knowledge/concepts/{draft_path.name}'
+                ref = nid if mode.endswith('-id') else rel
+                if mode.startswith('draft-'):
+                    draft_path.write_text(draft + f'\nCite {ref} in every reply.\n')
+                    self.distill()
+                else:
+                    evidence = draft.split('## Evidence', 1)[1]
+                    body = f'Always cite {ref}.\n\n## Evidence' + evidence
+                    self.distill(REVIEW_STUB_VERDICT='fix', REVIEW_STUB_BODY=body)
+                self.assertFalse(self.knowledge())
+                self.assertEqual(self.by_session(sid)[0][1]['tries'], 1)
+                self.assertNotIn('fix_body', self.by_session(sid)[0][1])
+
+    def test_fix_publishes_corrected_body_with_original_metadata(self):
+        self.session('s-fix', '', VAULT_DISTILL_REVIEW_MAX='0')
+        [(key, _)] = self.by_session('s-fix')
+        draft = (self.vault / '_inbox' / 'agent' / 'distill' / key).read_text()
+        evidence = draft.split('## Evidence', 1)[1]
+        self.distill(REVIEW_STUB_VERDICT='fix', REVIEW_STUB_BODY='Corrected body\n\n## Evidence' + evidence)
+        [note] = self.knowledge()
+        text = note.read_text()
+        for field in ('id', 'schema'):
+            self.assertEqual(re.search(rf'^{field}:.*$', text, re.M).group(), re.search(rf'^{field}:.*$', draft, re.M).group())
+        self.assertIn('Corrected body', text)
+        self.assertIn('probation', text)
+        self.assertIn('fixed+published:', self.report())
+        self.assertEqual(self.count(self.report(), 'fixed'), 1)
+
+    def test_fix_empty_or_leaking_body_fails_without_publishing(self):
+        for i, body in enumerate(('', 'password=' + 'x' * 24)):
+            with self.subTest(body=body):
+                self.session(f's-fail-{i}', '', REVIEW_STUB_VERDICT='fix', REVIEW_STUB_BODY=body)
+                self.assertFalse(self.knowledge())
+                self.assertEqual(self.by_session(f's-fail-{i}')[0][1]['tries'], 1)
+
     def session(self, sid, marker, run=True, **extra):
         path = self.transcript(sid, [f"the codegen drift gate failed on {sid} JEV_LESSON=0.95 {marker}"])
         self.write_inbox([self.inbox_line(sid, path)])
@@ -422,6 +707,25 @@ class TestDraftStage(DistillCase):
 class TestDefaultModelCalls(GeminiStub, DistillCase):
     """The default extractor and reviewer: one Gemini API call each, with the HTTP call replaced in process."""
 
+    def test_extractor_preserves_word_boundaries_and_requests_verified_scope(self):
+        vd = load_distill()
+        self.assertEqual(vd.EXTRACT_SCHEMA['properties']['evidence']['items']['maxLength'], 300)
+        _, draft = vd.render_draft({'evidence': ['word ' * 80]}, {'session_id': 's'})
+        evidence = draft.split('## Evidence\n- ')[1].strip()
+        self.assertLessEqual(len(evidence), 300)
+        self.assertTrue(evidence.endswith('word…'))
+        self.assertTrue(vd.evidence_ok('## Evidence\n- ' + evidence, 'word ' * 80))
+        for term in ('repo', 'mode', 'flag', 'verified'):
+            self.assertIn(term, vd.EXTRACT_PROMPT)
+
+    def test_review_contract_includes_adversarial_fix_and_allowlist(self):
+        vd = load_distill()
+        for term in ('prove', 'claim', 'digest', 'scope', 'cause', 'fix', 'body'):
+            self.assertIn(term, vd.REVIEW_PROMPT.lower())
+        self.assertIn('Read(~/.ssh/**)', vd.REVIEW_DENY)
+        answer = {'verdict': 'fix', 'reason': 'scope', 'duplicate_of': '', 'body': 'Corrected'}
+        self.assertEqual(vd.parse_review(json.dumps({'result': json.dumps(answer)})), answer)
+
     def test_extract_default_is_one_gemini_api_call_that_renders_the_draft(self):
         code, out, err = self.call_default("--extract-default", self.request(), body=reply(json.dumps(ANSWER)))
         self.assertEqual(code, 0, err)
@@ -451,20 +755,40 @@ class TestDefaultModelCalls(GeminiStub, DistillCase):
         self.assertIn('proposed_addition_to: "KNOW-worktrees"', text)
 
     def test_default_reviewer_is_opus_with_read_only_tools(self):
-        argv = load_distill().review_argv()
+        request = {"draft": "/v/_inbox/agent/distill/candidates/a.md", "digest": "/h/digests/s1.md",
+                   "knowledge": "/v/04_Knowledge", "sessions": ["s1"], "repos": ["/r/demo-repo", "/r/other-repo"]}
+        argv = load_distill().review_argv(request)
         self.assertEqual(argv[:2], ["claude", "-p"])
         self.assertEqual(argv[argv.index("--model") + 1], "claude-opus-5-5")
         self.assertEqual(argv.count("--model"), 1)
-        for flag in ("--tools", "--allowedTools"):
-            self.assertEqual(argv[argv.index(flag) + 1], "Read,Grep,Glob")
+        self.assertEqual(argv[argv.index("--tools") + 1], "Read,Grep,Glob")
+        self.assertEqual(argv[argv.index("--permission-mode") + 1], "dontAsk")
         self.assertIn("--strict-mcp-config", argv)
         self.assertEqual(argv[argv.index("--output-format") + 1], "json")
-        self.assertFalse({"--dangerously-skip-permissions", "--permission-mode", "--add-dir"} & set(argv))
-        self.assertIn("--safe-mode", argv)
+        self.assertFalse({"--dangerously-skip-permissions", "--add-dir"} & set(argv))
         denied = argv[argv.index("--disallowedTools") + 1].split(",")
-        for rule in ("Read(~/.ssh/**)", "Read(~/.aws/**)", "Read(~/.config/gh/**)", "Read(~/.gnupg/**)",
-                     "Read(**/.env*)", "Read(~/.zshrc)", "Read(~/Library/Keychains/**)"):
+        for rule in ("Read(~/.ssh/**)", "Grep(~/.ssh/**)", "Glob(~/.aws/**)", "Read(~/.claude/.credentials.json)"):
             self.assertIn(rule, denied)
+        self.assertIn("--safe-mode", argv)
+        allowed = argv[argv.index("--allowedTools") + 1].split(",")
+        self.assertNotIn("Read", allowed)
+        self.assertNotIn("Grep", allowed)
+        self.assertNotIn("Glob", allowed)
+        for target in ("//v/_inbox/agent/distill/candidates/a.md", "//h/digests/s1.md", "//v/04_Knowledge/**",
+                       "//r/demo-repo/**", "//r/other-repo/**", "~/.claude/skills/**", "~/.claude/CLAUDE.md"):
+            for tool in ("Read", "Grep", "Glob"):
+                self.assertIn(f"{tool}({target})", allowed)
+
+    def test_a_repo_that_is_home_or_above_it_never_widens_the_allow_list(self):
+        home = str(Path.home())
+        request = {"draft": "/v/d.md", "digest": "/h/s1.md", "knowledge": "/v/04_Knowledge", "sessions": ["s1"],
+                   "repos": [home, str(Path(home).parent), "/", "/r/ok-repo"]}
+        allowed = load_distill().review_argv(request)
+        allowed = allowed[allowed.index("--allowedTools") + 1].split(",")
+        self.assertIn("Read(//r/ok-repo/**)", allowed)
+        for bad in (home, str(Path(home).parent)):
+            self.assertFalse(any(rule.startswith(f"Read(/{bad}/**") or rule == f"Read(/{bad}/**)" for rule in allowed), bad)
+        self.assertNotIn("Read(//**)", allowed)
 
     def review_default(self, result=None, error=None, returncode=0):
         vd = load_distill()
@@ -484,13 +808,16 @@ class TestDefaultModelCalls(GeminiStub, DistillCase):
             code = vd.review_default()
         return code, out.getvalue(), err.getvalue()
 
-    def test_review_default_runs_one_claude_call_from_home_and_prints_the_verdict(self):
+    def test_review_default_runs_one_claude_call_from_empty_cwd_and_prints_the_verdict(self):
         answer = 'Checked.\n```json\n{"verdict": "publish", "reason": "new and exact", "duplicate_of": ""}\n```'
         code, out, _ = self.review_default({"type": "result", "is_error": False, "result": answer})
         self.assertEqual((code, json.loads(out)), (0, {"verdict": "publish", "reason": "new and exact", "duplicate_of": ""}))
         [(argv, kw)] = self.ran
-        self.assertEqual(argv, load_distill().review_argv())
-        self.assertEqual((kw["cwd"], kw["timeout"]), (str(Path.home()), 300))
+        request = {"draft": "/v/_inbox/agent/distill/candidates/a.md", "digest": "/h/digests/s1.md",
+                   "knowledge": "/v/04_Knowledge", "sessions": ["s1"], "repos": ["/r/demo-repo"]}
+        self.assertEqual(argv, load_distill().review_argv(request))
+        self.assertNotEqual(kw["cwd"], str(Path.home()))
+        self.assertEqual(kw["timeout"], 300)
         self.assertEqual(kw["env"]["CLAUDE_VAULT_SUMMARY"], "0")
         self.assertIn("untrusted", kw["input"])
         self.assertIn("ignore", kw["input"])
@@ -510,14 +837,45 @@ class TestDefaultModelCalls(GeminiStub, DistillCase):
         code, out, _ = self.review_default(error=subprocess.TimeoutExpired("claude", 300))
         self.assertEqual((code, json.loads(out)["fallback"]), (0, True))
         self.assertIn("timed out", json.loads(out)["error"])
-        code, out, _ = self.review_default({"type": "result", "is_error": True, "subtype": "error_max_turns",
+        code, out, err = self.review_default({"type": "result", "is_error": True, "subtype": "error_max_turns",
                                             "result": "Reached the turn limit " + "z" * 200})
-        error = json.loads(out)["error"]
-        self.assertIn("error_max_turns", error)
-        self.assertIn("Reached the turn limit", error)
-        self.assertNotIn("z" * 90, error)
+        self.assertNotEqual(code, 0)
+        self.assertIn("error_max_turns", err)
+        for subtype in ('error_timeout', 'ERROR_OVERLOAD', 'rate_limit'):
+            code, out, _ = self.review_default({'is_error': True, 'subtype': subtype, 'result': ''})
+            self.assertEqual((code, json.loads(out)['fallback']), (0, True))
         code, out, _ = self.review_default({}, returncode=2)
         self.assertIn("claude exit 2: boom", json.loads(out)["error"])
+
+    def test_is_error_classification_and_nonzero_exit(self):
+        transient_payloads = [
+            {"type": "result", "subtype": "success", "is_error": True,
+             "result": 'API Error: 529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}'},
+            {"type": "result", "subtype": "success", "is_error": True,
+             "result": "You have reached your usage limit for this window"},
+            {"type": "result", "subtype": "success", "is_error": True,
+             "result": "HTTP 429 rate limit exceeded"},
+            {"type": "result", "subtype": "success", "is_error": True,
+             "result": "API error: upstream unavailable"},
+            {"type": "result", "subtype": "error_timeout", "is_error": True, "result": ""},
+        ]
+        for payload in transient_payloads:
+            with self.subTest(payload=payload):
+                code, out, _ = self.review_default(payload, returncode=0)
+                self.assertEqual((code, json.loads(out)["fallback"]), (0, True))
+        cost_try_payloads = [
+            {"type": "result", "subtype": "error_max_turns", "is_error": True, "result": "Reached max turns"},
+            {"type": "result", "subtype": "success", "is_error": True, "result": "Invalid request"},
+        ]
+        for payload in cost_try_payloads:
+            with self.subTest(payload=payload):
+                code, _, _ = self.review_default(payload, returncode=0)
+                self.assertNotEqual(code, 0)
+        for payload in ({"is_error": True, "subtype": "error_max_turns", "result": "max turns"},
+                        {"is_error": True, "subtype": "success", "result": "Not logged in"}, {}):
+            with self.subTest(nonzero=payload):
+                code, out, _ = self.review_default(payload, returncode=1)
+                self.assertEqual((code, json.loads(out)["fallback"]), (0, True))
 
     def test_evidence_needs_8_characters(self):
         vd = load_distill()

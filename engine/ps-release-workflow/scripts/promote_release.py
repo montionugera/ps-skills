@@ -23,9 +23,10 @@ from lib.epic import (
     mark_epic_promoted, set_split_approved, try_begin_verification,
 )
 from lib.epic_gate import run_and_record
+from lib import gate_times
 from lib.gate_lock import gate_slot
 from lib.git_ops import (
-    GitError, _run as git_run, commit_all, commit_paths, is_dirty,
+    GitError, _run as git_run, commit_paths,
     delete_branch_local, delete_branch_remote, push, remove_worktree,
 )
 from lib.hooks import resolve_hook
@@ -117,7 +118,7 @@ def _finalize_release_state(worktree: Path, version: str) -> bool:
     rj["last_promoted_at"] = _now()
     rj["last_promoted_version"] = version
     rj_path.write_text(json.dumps(rj, indent=2) + "\n")
-    commit_all(worktree, f"chore(release): finalize {version} in .release.json")
+    commit_paths(worktree, f"chore(release): finalize {version} in .release.json", [rj_path])
     return True
 
 
@@ -431,10 +432,11 @@ def _check_epics(repo: Path, rel_wt: Path, version: str, allow_split: bool) -> N
             # stealing it would run two epic_checks against the same epic
             # concurrently, both writing the same epic_dir.
             won = try_begin_verification(epic_cat, epic_id, head, reclaim_settled=True)
-            if won and is_dirty(rel_wt):
-                commit_all(
+            if won:
+                commit_paths(
                     rel_wt,
                     f"chore(epic): {epic_id} verification reclaimed at {head} (G-E3)",
+                    [epic_cat],
                 )
         if not won:
             sha_note = f" at {claim_sha[:12]}" if claim_sha else ""
@@ -461,11 +463,11 @@ def _check_epics(repo: Path, rel_wt: Path, version: str, allow_split: bool) -> N
         except Exception as e:
             with file_lock(rel_wt):
                 mark_epic_failed(epic_cat, epic_id, version, sha=head)
-                if is_dirty(rel_wt):
-                    commit_all(
-                        rel_wt,
-                        f"chore(epic): {epic_id} verification result (G-E3 crashed)",
-                    )
+                commit_paths(
+                    rel_wt,
+                    f"chore(epic): {epic_id} verification result (G-E3 crashed)",
+                    [epic_cat],
+                )
             raise EpicGateError(
                 f"{epic_id} verification crashed at promote (G-E3) "
                 f"({type(e).__name__}: {e}) — recorded as failed_verification. "
@@ -485,11 +487,11 @@ def _check_epics(repo: Path, rel_wt: Path, version: str, allow_split: bool) -> N
     for epic_id in to_split_approve:
         with file_lock(rel_wt):
             set_split_approved(epic_cat, epic_id, resolve_owner_id())
-            if is_dirty(rel_wt):
-                commit_all(
-                    rel_wt,
-                    f"chore(epic): {epic_id} split-approved at promote {version}",
-                )
+            commit_paths(
+                rel_wt,
+                f"chore(epic): {epic_id} split-approved at promote {version}",
+                [epic_cat],
+            )
 
 
 def _epic_split_disclosure_lines(rel_wt: Path, version: str) -> list[str]:
@@ -614,8 +616,10 @@ def _promote_release(
         integ = resolve_hook(gate2_root, "integration")
         if integ.exists():
             with gate_slot(f"gate2 {gate2_root.name}"):
-                cp = subprocess.run([str(integ)], cwd=gate2_root)
-            if cp.returncode != 0:
+                rc = gate_times.timed(
+                    "gate2", gate2_root, lambda: subprocess.run([str(integ)], cwd=gate2_root).returncode,
+                    feature=f"release/{version}")
+            if rc != 0:
                 raise Gate2FailedError(f"Gate 2 ({integ}) failed for release/{version}")
             gate2_ran = True
         else:
@@ -1123,7 +1127,8 @@ def cleanup(repo: Path, version: str, *, gh_runner=subprocess.run,
     # finalize above) regardless of the in_progress flag. No-op when clean.
     # Stage by name: the main checkout can hold build caches and other sessions'
     # work, and `git add -A` here once swept 59,444 untracked files into main.
-    if commit_paths(repo, f"chore(release): finalize {version} cleanup on main", _CLEANUP_PATHS):
+    if commit_paths(repo, f"chore(release): finalize {version} cleanup on main", _CLEANUP_PATHS,
+                    verify=True):
         if _has_origin(repo):
             try:
                 git_run(repo, "push", "origin", "main")

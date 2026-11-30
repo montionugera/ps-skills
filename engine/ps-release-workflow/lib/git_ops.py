@@ -1,5 +1,6 @@
 import shutil
 import subprocess
+import sys
 from collections.abc import Iterable
 from pathlib import Path
 
@@ -33,6 +34,10 @@ def create_branch(cwd: Path, name: str, start_point: str = "HEAD") -> None:
 
 
 def commit_all(cwd: Path, message: str) -> None:
+    """Test helper only: `git add -A` sweeps in whatever else is dirty in `cwd`.
+
+    Scripts commit with commit_paths; tests/test_commit_own_paths.py enforces it.
+    """
     _run(cwd, "add", "-A")
     _run(cwd, "commit", "--no-verify", "-m", message)
 
@@ -57,18 +62,34 @@ _WARM_CACHE_MARKERS = (
 )
 
 
-def commit_paths(cwd: Path, message: str, paths: Iterable[str]) -> bool:
+def _dirty_lines(cwd: Path, *paths: str) -> set[str]:
+    out = _run(cwd, "--literal-pathspecs", "status", "--porcelain", "--untracked-files=all",
+               "--", *paths).stdout
+    return set(out.splitlines())
+
+
+def commit_paths(cwd: Path, message: str, paths: Iterable[str], verify: bool = False) -> bool:
     """Commit changes under `paths` and nothing else; True if a commit was made.
 
     Use this instead of commit_all in a checkout that can hold other people's
     work or untracked build output. Paths with no changes are skipped, so a path
-    that does not exist is fine.
+    that does not exist is fine. Hooks are skipped unless `verify` is set, as
+    psrw's bookkeeping commits always have been. Other dirty files are left
+    alone and named in one warning on stderr.
     """
-    changed = [p for p in paths if _run(cwd, "status", "--porcelain", "--", p).stdout.strip()]
+    paths = [str(p) for p in paths]
+    changed = [p for p in paths if _dirty_lines(cwd, p)]
     if not changed:
         return False
-    _run(cwd, "add", "-A", "--", *changed)
-    _run(cwd, "commit", "-m", message, "--", *changed)
+    others = _dirty_lines(cwd) - _dirty_lines(cwd, *changed)
+    if others:
+        names = sorted(line[3:] for line in others)
+        more = f" (+{len(names) - 10} more)" if len(names) > 10 else ""
+        print(f"WARNING: left {len(names)} unrelated uncommitted file(s) in {cwd} "
+              f"untouched: {', '.join(names[:10])}{more}", file=sys.stderr)
+    _run(cwd, "--literal-pathspecs", "add", "-A", "--", *changed)
+    _run(cwd, "--literal-pathspecs", "commit", *([] if verify else ["--no-verify"]),
+         "-m", message, "--", *changed)
     return True
 
 
@@ -119,8 +140,11 @@ def add_worktree(cwd: Path, path: Path, branch: str) -> None:
     _seed_graft_if_present(cwd, path)
 
 
-def add_worktree_new_branch(cwd: Path, path: Path, new_branch: str, start_point: str = "HEAD") -> None:
-    _run(cwd, "worktree", "add", "-b", new_branch, str(path), start_point)
+def add_worktree_new_branch(
+    cwd: Path, path: Path, new_branch: str, start_point: str = "HEAD", no_track: bool = False
+) -> None:
+    track = ["--no-track"] if no_track else []
+    _run(cwd, "worktree", "add", *track, "-b", new_branch, str(path), start_point)
     _seed_graft_if_present(cwd, path)
 
 

@@ -55,6 +55,20 @@ def test_ship_merges_feat_into_release(tmp_repo_with_release: Path, fixed_owner:
     assert (rel_wt / "feature.txt").exists()
 
 
+def test_ship_times_both_gate1_runs_under_the_feature_id(tmp_repo_with_release: Path, fixed_owner: str):
+    from lib.gate_times import last_runs
+    feat, claim = _make_repo_with_open_release_and_claim(tmp_repo_with_release, fixed_owner)
+    wt = Path(claim["worktree"])
+    (wt / "feature.txt").write_text("hello")
+    subprocess.run(["git", "add", "."], cwd=wt, check=True)
+    subprocess.run(["git", "commit", "-m", "feat: add feature.txt"], cwd=wt, check=True, capture_output=True)
+    ship_current_work(wt)
+    runs = last_runs(10)
+    assert [(r["gate"], r["feature"], r["result"]) for r in runs] == [
+        ("gate1", feat["id"], "pass"), ("gate1", f"{feat['id']} post-merge", "pass")]
+    assert {r["repo"] for r in runs} == {tmp_repo_with_release.name}
+
+
 def test_ship_refuses_dirty_tree(tmp_repo_with_release: Path, fixed_owner: str):
     feat, claim = _make_repo_with_open_release_and_claim(tmp_repo_with_release, fixed_owner)
     wt = Path(claim["worktree"])
@@ -246,7 +260,7 @@ def test_ship_main_reports_unknown_catalog_entry_cleanly(
 
 
 def test_ship_commits_crashed_catalog_mutation(tmp_repo_with_release: Path, fixed_owner: str):
-    """M-2: a previous ship crashed between mark_shipped and commit_all — the
+    """M-2: a previous ship crashed between mark_shipped and the commit — the
     catalog already says shipped but the change is uncommitted. Re-running ship
     sees 'no change' from mark_shipped; it must still commit the dirty tree."""
     feat, claim = _make_repo_with_open_release_and_claim(tmp_repo_with_release, fixed_owner)
@@ -291,7 +305,7 @@ def test_ship_main_reports_git_error_cleanly(
     def boom(*args, **kwargs):
         raise GitError("simulated: git commit failed")
 
-    monkeypatch.setattr(ship_mod, "commit_all", boom)
+    monkeypatch.setattr(ship_mod, "commit_paths", boom)
     monkeypatch.chdir(wt)
     monkeypatch.setattr(_sys, "argv", ["ship_current_work_to_release.py", "--no-deploy"])
     assert ship_mod.main() == 1

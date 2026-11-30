@@ -24,7 +24,7 @@ from lib.backlog_paths import (
 )
 from lib.catalog import CatalogEntryNotFoundError, find_entry, update_entry
 from lib.epic import demote_epic
-from lib.git_ops import GitError, _run as git_run, commit_all, is_dirty, remove_worktree
+from lib.git_ops import GitError, _run as git_run, commit_paths, is_dirty, remove_worktree
 from lib.owner import current_session_id
 from lib.repo import find_repo_root, is_ps_release_workflow_repo
 from lib.slug import slugify
@@ -125,7 +125,7 @@ def unclaim_feature(repo: Path, feature_id: str, *, force: bool = False) -> dict
     # Catalog: back to open, clear claimed_by; mutate+commit via the _release
     # worktree, serialized under the same lock ship/claim take (SR-1, A4).
     # update_entry raises CatalogEntryNotFoundError on a drifted id (A6).
-    # Commit when the entry changed OR the worktree is dirty (M-2): a previous
+    # Commit the catalogs whenever they are dirty (M-2): a previous
     # run that crashed between mutate and commit left the change uncommitted —
     # "no change now" must not strand it forever. Skipped entirely when the
     # catalog never had the entry (nothing to reopen).
@@ -136,7 +136,7 @@ def unclaim_feature(repo: Path, feature_id: str, *, force: bool = False) -> dict
 
     if not catalog_entry_missing:
         with file_lock(wt):
-            changed = update_entry(refined_cat, feature_id, reopen)
+            update_entry(refined_cat, feature_id, reopen)
 
             # Demote the epic this feature belongs to, IF it was already
             # 'verified' — a shipped→reclaimed→unclaimed feature (unclaim
@@ -147,14 +147,13 @@ def unclaim_feature(repo: Path, feature_id: str, *, force: bool = False) -> dict
             # (lib.epic.try_begin_verification) and strand the epic forever
             # in 'verifying' with no owner to finish it.
             epic_id = feat.get("epic") if feat is not None else None
+            epic_cat = get_backlog_catalog_path(repo, "epic")
             if epic_id:
-                epic_cat = get_backlog_catalog_path(repo, "epic")
                 epic_entry = find_entry(epic_cat, epic_id)
                 if epic_entry is not None and epic_entry.get("status") == "verified":
                     demote_epic(epic_cat, epic_id)
 
-            if changed or is_dirty(wt):
-                commit_all(wt, f"chore(catalog): unclaim {feature_id}")
+            commit_paths(wt, f"chore(catalog): unclaim {feature_id}", [refined_cat, epic_cat])
 
     return {
         "feature": feature_id,

@@ -81,7 +81,7 @@ func main() {
 	if err != nil {
 		// A config file exists but cannot be used: the commands that save still end with the fixed line.
 		switch command {
-		case "ingest", "commit", "capture", "publish-knowledge":
+		case "ingest", "commit", "capture", "publish-knowledge", "archive-knowledge":
 			finish("Sync config error", "", vaultsync.Outcome{Line: "REFUSED engine-error", Exit: vaultsync.ExitEngineError, Detail: err.Error()})
 		}
 		fmt.Fprintf(os.Stderr, "Sync config error: %v\n", err)
@@ -406,6 +406,12 @@ func main() {
 		}
 		runMutating(engine, syncCfg, vaultsync.PublishOp(engine, filePath, category, author))
 
+	case "archive-knowledge":
+		if len(os.Args) < 4 {
+			earlyExit(syncCfg, "Usage: vault-engine archive-knowledge <record_id> <actor>")
+		}
+		runMutating(engine, syncCfg, vaultsync.ArchiveKnowledgeOp(engine, os.Args[2], os.Args[3]))
+
 	case "whoami":
 		if syncCfg == nil {
 			fmt.Fprintln(os.Stderr, "no sync config (_meta/bin/sync.json); this folder is not shared")
@@ -479,6 +485,7 @@ func printUsage() {
 	fmt.Println("  read-record <record_id>             Read canonical record with SHA-256")
 	fmt.Println("  commit <id> <sha> <actor> <json>    Optimistic concurrency commit")
 	fmt.Println("  publish-knowledge <path> [cat] [by] Publish knowledge note transactionally")
+	fmt.Println("  archive-knowledge <id> <actor>      Archive an auto-distilled probation knowledge note")
 	fmt.Println("  capture <key> <cat> <origin> <txt>  Record raw append-only capture")
 	fmt.Println("  route <cat> <kind> <slug> [owner]   Resolve path taxonomy")
 	fmt.Println("  audit-health                        Audit broken links and stale claims")

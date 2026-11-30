@@ -75,7 +75,7 @@ check duration_parse   test_duration_parse
 test_init_creates() {
   "$S/init.sh" t-init --tier html >/dev/null
   [[ -d /tmp/ps-commu/t-init ]] &&
-  [[ "$(stat -f %Lp /tmp/ps-commu)" == "700" ]] &&
+  [[ "$(path_mode /tmp/ps-commu)" == "700" ]] &&
   [[ "$(meta_get t-init tier)" == "html" ]] &&
   [[ "$(meta_get t-init port)" =~ ^77[0-9][0-9]$ ]]
 }

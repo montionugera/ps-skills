@@ -19,6 +19,22 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 BIN_DIR = REPO_ROOT / "bin"
 SCRIPT_PATH = BIN_DIR / "dispatch-agy-worker"
+
+
+_SAVED_IGNORE_DISK = None
+
+
+def setUpModule():
+    global _SAVED_IGNORE_DISK
+    _SAVED_IGNORE_DISK = os.environ.get("DISPATCH_IGNORE_DISK")
+    os.environ["DISPATCH_IGNORE_DISK"] = "1"
+
+
+def tearDownModule():
+    if _SAVED_IGNORE_DISK is None:
+        os.environ.pop("DISPATCH_IGNORE_DISK", None)
+    else:
+        os.environ["DISPATCH_IGNORE_DISK"] = _SAVED_IGNORE_DISK
 CODEX_SCRIPT_PATH = BIN_DIR / "dispatch-codex-worker"
 
 # Keep every in-process and CLI test run out of the user's real ~/.local/state/dispatch/events.jsonl.
@@ -1803,7 +1819,7 @@ class TestThinkerRouting(unittest.TestCase):
         proc = subprocess.run(
             [sys.executable, str(self.WORKER_BIN), "--escalate", "--state-file", str(self.codex_state),
              "--cwd", str(self.repo), "--task", "x", "--dry-run"],
-            capture_output=True, text=True, env={"PATH": f"{self.fake_bin}:/usr/bin:/bin"},
+            capture_output=True, text=True, env={"PATH": f"{self.fake_bin}:/usr/bin:/bin", "DISPATCH_IGNORE_DISK": "1"},
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("to agy with gemini-4-argon", proc.stdout)
@@ -1931,6 +1947,7 @@ class TestExecutionRuntimeFallback(unittest.TestCase):
                             "DISPATCH_EFFORT")}
         env.update({
             "PATH": f"{self.fake_bin}:/usr/bin:/bin",
+            "DISPATCH_IGNORE_DISK": "1",
             "DISPATCH_CONFIG_FILE": str(self.root / "no-config.env"),
             "AGY_QUOTA_STATE_FILE": str(self.agy_state),
             "CODEX_QUOTA_STATE_FILE": str(self.codex_state),
@@ -2271,6 +2288,7 @@ class TestCodexDisabled(unittest.TestCase):
         env = {k: v for k, v in os.environ.items()
                if "DISPATCH" not in k and k not in ("CLAUDE_THINK_MODEL", "CODEX_THINK_MODEL")}
         env.update({
+            "DISPATCH_IGNORE_DISK": "1",
             "DISPATCH_CONFIG_FILE": str(self.root / "no-config.env"),
             "DISPATCH_EVENTS_FILE": str(self.root / "events.jsonl"),
             "DISPATCH_DISABLED_AGENTS": "codex",
@@ -2300,6 +2318,7 @@ class TestCodexDisabled(unittest.TestCase):
         env = {k: v for k, v in os.environ.items()
                if "DISPATCH" not in k and k not in ("CLAUDE_THINK_MODEL", "CODEX_THINK_MODEL")}
         env.update({
+            "DISPATCH_IGNORE_DISK": "1",
             "DISPATCH_CONFIG_FILE": str(self.root / "no-config.env"),
             "DISPATCH_EVENTS_FILE": str(self.root / "events.jsonl"),
             "DISPATCH_AUTO_TERRA_ON_HIGH_CODEX": "1",
@@ -2323,6 +2342,7 @@ class TestCodexDisabled(unittest.TestCase):
         env = {k: v for k, v in os.environ.items()
                if "DISPATCH" not in k and k not in ("CLAUDE_THINK_MODEL", "CODEX_THINK_MODEL")}
         env.update({
+            "DISPATCH_IGNORE_DISK": "1",
             "DISPATCH_CONFIG_FILE": str(self.root / "no-config.env"),
             "DISPATCH_EVENTS_FILE": str(self.root / "events.jsonl"),
             "DISPATCH_AUTO_TERRA_ON_HIGH_CODEX": "1",
@@ -2344,6 +2364,7 @@ class TestCodexDisabled(unittest.TestCase):
         env = {k: v for k, v in os.environ.items()
                if "DISPATCH" not in k and k not in ("CLAUDE_THINK_MODEL", "CODEX_THINK_MODEL")}
         env.update({
+            "DISPATCH_IGNORE_DISK": "1",
             "DISPATCH_CONFIG_FILE": str(self.root / "no-config.env"),
             "DISPATCH_EVENTS_FILE": str(self.root / "events.jsonl"),
             "DISPATCH_AUTO_TERRA_ON_HIGH_CODEX": "1",
@@ -2510,6 +2531,7 @@ class TestCodexDisabled(unittest.TestCase):
 
 FAKE_AGY = """#!/usr/bin/env python3
 import json, os, sys, time
+
 plan = json.load(open(os.environ["FAKE_AGY_PLAN"]))
 log = os.environ["FAKE_AGY_LOG"]
 with open(log, "a") as fh:
@@ -3416,3 +3438,18 @@ class TestBatchFailureReason(unittest.TestCase):
 if __name__ == "__main__":
     unittest.main()
 
+
+
+class TestDiskGuardStillRefuses(unittest.TestCase):
+    def test_low_disk_without_override_exits_14(self):
+        env = {k: v for k, v in os.environ.items() if k != "DISPATCH_IGNORE_DISK"}
+        code = (
+            "import runpy, shutil, sys, collections\n"
+            "U = collections.namedtuple('U', 'total used free')\n"
+            "shutil.disk_usage = lambda p: U(100, 99, 1)\n"
+            f"sys.argv = ['dispatch-worker', '--task', 'x', '--dry-run', '--cwd', {str(Path.cwd())!r}]\n"
+            f"runpy.run_path({str(SCRIPT_PATH)!r}, run_name='__main__')\n"
+        )
+        proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env)
+        self.assertEqual(proc.returncode, 14, proc.stderr)
+        self.assertIn("DISK_LOW", proc.stderr)

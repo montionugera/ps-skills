@@ -15,7 +15,7 @@ from lib.backlog_paths import (
 from lib.catalog import CatalogEntryNotFoundError, add_idea_entry, find_entry
 from lib.epic import add_epic_entry, epic_children, epic_folder_path, try_begin_verification
 from lib.epic_gate import run_and_record
-from lib.git_ops import GitError, _run as git_run, commit_all, is_dirty
+from lib.git_ops import GitError, _run as git_run, commit_paths, is_dirty
 from lib.hooks import HookPathError, resolve_hook
 from lib.repo import find_repo_root
 from lib.slug import SlugError, slugify
@@ -153,7 +153,7 @@ def epic_open(repo: Path, title: str) -> dict:
                     title=title, yaml_title=_yaml_quote(title), epic_id=epic["id"]
                 )
             )
-            commit_all(wt, f"chore(epic): open {epic['id']} {title}")
+            commit_paths(wt, f"chore(epic): open {epic['id']} {title}", [folder, epic_cat])
         except BaseException:
             _rollback_epic(epic_cat, epic["id"], folder)
             raise
@@ -186,7 +186,8 @@ def epic_fanout(repo: Path, epic_id: str, titles: list[str]) -> dict:
                 folders.append(folder)
                 (folder / "spec.md").write_text(_fanout_idea_spec(title, idea["id"]))
                 (folder / "research.md").write_text(f"# Research — {title}\n")
-            commit_all(wt, f"chore(epic): fan out {epic_id} into {len(minted)} ideas")
+            commit_paths(wt, f"chore(epic): fan out {epic_id} into {len(minted)} ideas",
+                         [*folders, idea_cat])
         except BaseException:
             _rollback_ideas(idea_cat, minted, folders)
             raise
@@ -225,7 +226,7 @@ def epic_verify(repo: Path, epic_id: str, force: bool = False) -> dict:
             # a concurrent ship's Gate-1 rollback (`reset --hard HEAD~1`) wipes
             # it and reverts the epic to its prior status while this run's
             # multi-minute check is still in flight.
-            commit_all(rel_wt, f"chore(epic): {epic_id} verification claimed at {sha}")
+            commit_paths(rel_wt, f"chore(epic): {epic_id} verification claimed at {sha}", [epic_cat])
     if not won:
         raise EpicNotVerifiableError(
             f"{epic_id} is already verifying or verified — pass --force to "

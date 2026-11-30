@@ -42,6 +42,7 @@ VERBS = {
     "epic":        Verb("epic.py", "Open an epic, fan it out, verify it, plan or sync an epic run", True),
     "sync":        Verb("sync_feature.py", "Merge release/<v> into current feature worktree", True),
     "gc":          Verb("gc_worktrees.py", "Garbage collect and prune merged feature worktrees", True),
+    "gate-times":  Verb("gate_times.py", "Show the last N Gate 1 / Gate 2 runs and their durations", True),
 }
 
 # Scripts with no verb, on purpose.

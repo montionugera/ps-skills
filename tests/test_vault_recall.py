@@ -70,6 +70,19 @@ class TestVaultRecall(unittest.TestCase):
         self.assertIn("- CONCEPT-a | Title CONCEPT-a |", self.context_of(out))
         self.assertTrue(self.context_of(out).startswith("<vault-context>\n"))
 
+    def test_probation_note_is_labeled_and_logged_with_original_id(self):
+        probation_line = "- [probation: unverified] " + note("CONCEPT-a")[2:]
+        self.query_file.write_text(block(probation_line, note("CONCEPT-b")))
+        ctx = self.context_of(self.run_hook())
+        self.assertIn("- [probation: unverified] CONCEPT-a |", ctx)
+        self.assertIn("- CONCEPT-b |", ctx)
+        injections = [json.loads(line) for line in (self.state / "injections.jsonl").read_text().splitlines()]
+        self.assertEqual([row["note_id"] for row in injections], ["CONCEPT-a", "CONCEPT-b"])
+        state = json.loads((self.state / "s1.json").read_text())
+        self.assertEqual(state["ids"], ["CONCEPT-a", "CONCEPT-b"])
+        self.assertEqual(state["bytes"], sum(len(line.encode()) + 1 for line in ctx.splitlines() if line.startswith("- ")))
+        self.assertNotIn("probation_ids", HOOK.read_text())
+
     def test_same_note_is_injected_once_per_session(self):
         self.query_file.write_text(block(note("CONCEPT-a")))
         self.assertIn("CONCEPT-a", self.run_hook())

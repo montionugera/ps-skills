@@ -43,6 +43,7 @@ own edit tools; see [`docs/lifecycle.md#guard-guarantees`](docs/lifecycle.md#gua
 | `hotfix.py` (`psrw hotfix`) | Create a sibling hotfix worktree (`--sync-release` is an alias for `psrw sync-main`). |
 | `sync_main.py` (`psrw sync-main`) | Merge `main` (hotfixes) into the open `release/<v>`, verify with Gate 1, roll back on failure; `--deploy` redeploys locally. |
 | `gc_worktrees.py` (`psrw gc`) | Garbage collect and prune shipped/merged feature worktrees using rigorous safety (S1–S8) and liveness (L1–L3) checks. Report-only by default; `--apply` executes removal; `--force` overrides uncommitted/ignored/idle checks; `--json` emits machine-readable reports. |
+| `gate_times.py` (`psrw gate-times`) | Print the last N (`-n`, default 20) Gate 1 / Gate 2 runs from the timing log, with mean and max seconds per gate. |
 | `cleanup_legacy_worktrees.py` | Interactive GC of marker-less ("legacy") worktrees, showing merged-to-main status. |
 | `guard_check.py` | PreToolUse hook: blocks edits on `main` of an opted-in repo, or in a worktree owned by another session. See *Guard guarantees* in `docs/lifecycle.md`. |
 
@@ -98,6 +99,7 @@ A gate that cannot get a slot prints `[gate-lock] ... waiting` and retries every
 
 | Env var | Default | Meaning |
 |---|---|---|
-| `PSRW_GATE_SLOTS` | `2` | Max gates running at once on this machine |
+| `PSRW_GATE_SLOTS` | auto | Max gates running at once on this machine. Unset: `1` while an iOS simulator is booted (`xcrun simctl list devices booted`) or swap is more than 70% used, else `2`. The choice and its reason print once as `[gate-lock] N gate slot(s): ...`. A set value always wins |
+| `PSRW_GATE_TIMES` | `~/.cache/psrw/gate-times.jsonl` | Timing log: one JSON line per real Gate 1 / Gate 2 run (`repo`, `gate`, `feature`, `start`, `duration_s`, `result`). Read it with `psrw gate-times`. A write failure only warns |
 | `PSRW_GATE_LOCK_DIR` | `~/.cache/psrw/gate-locks` | Where slot files live (`flock`; released by the kernel if a gate dies) |
 | `PSRW_MAX_WIP` | `3` | Features one repo may have claimed at once. `psrw claim` refuses a new claim at the limit; `--resume` and `--reopen` are exempt. `0` disables |

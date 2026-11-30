@@ -129,6 +129,7 @@ func TestCLI_EarlyExitsInASyncedFolderEndWithAFixedLine(t *testing.T) {
 		{"ingest usage", []string{"ingest"}, "Usage: vault-engine ingest", "Usage: vault-engine ingest <file_path>\n"},
 		{"capture usage", []string{"capture", "k"}, "Usage: vault-engine capture", "Usage: vault-engine capture <idempotency_key> <category> <origin> <payload>\n"},
 		{"publish usage", []string{"publish-knowledge"}, "Usage: vault-engine publish-knowledge", "Usage: vault-engine publish-knowledge <file_path> [category] [author]\n"},
+		{"archive usage", []string{"archive-knowledge", "KNOW-x"}, "Usage: vault-engine archive-knowledge", "Usage: vault-engine archive-knowledge <record_id> <actor>\n"},
 	}
 	for _, c := range cases {
 		out, errOut, code := engineCLI(w.Mac, c.args...)
@@ -167,5 +168,28 @@ func TestCLI_VersionNeedsNoVault(t *testing.T) {
 	out, _, code := engineCLI(t.TempDir(), "version")
 	if code != 0 || out != "vault-engine dev\n" {
 		t.Fatalf("version: exit %d, %q (a plain `go build` must say dev)", code, out)
+	}
+}
+
+func TestCLI_SyncedVaultArchiveKnowledge(t *testing.T) {
+	w := newWorld(t)
+	draft := filepath.Join(t.TempDir(), "prob.md")
+	writeFile(t, draft, []byte("---\nschema: knowledge/v1\nid: KNOW-sync-prob\nkind: knowledge\ntitle: Sync prob\nstatus: active\ntags: [auto-distilled, probation]\n---\n\nBody.\n"))
+	out, errOut, code := engineCLI(w.Mac, "publish-knowledge", draft, "rule", "agent-distiller")
+	if code != 0 || lastLine(out) != "SAVED" {
+		t.Fatalf("publish: exit %d, stdout %q, stderr %q", code, out, errOut)
+	}
+	out, errOut, code = engineCLI(w.Mac, "archive-knowledge", "KNOW-sync-prob", "agent-distiller")
+	if code != 0 || lastLine(out) != "SAVED" || !strings.Contains(out, "_archive/knowledges/prob.md") {
+		t.Fatalf("archive: exit %d, stdout %q, stderr %q", code, out, errOut)
+	}
+	if _, err := os.Stat(filepath.Join(w.Mac, "04_Knowledge", "concepts", "prob.md")); !os.IsNotExist(err) {
+		t.Fatalf("source still exists on mac")
+	}
+	if _, err := os.Stat(filepath.Join(w.Mac, "_archive", "knowledges", "prob.md")); err != nil {
+		t.Fatalf("archive missing on mac: %v", err)
+	}
+	if st := mustGit(t, w.Mac, "status", "--porcelain"); st != "" {
+		t.Fatalf("mac is not clean:\n%s", st)
 	}
 }

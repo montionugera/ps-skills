@@ -26,7 +26,8 @@
 #     and archives unparsed junk folders (superpowers/, nested skills/).
 set -euo pipefail
 
-REPO="$(cd "$(dirname "$0")" && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd -P)"
+REPO="$SCRIPT_DIR"
 CLAUDE_HOME="${CLAUDE_HOME:-$HOME/.claude}"
 AGENTS_HOME="${AGENTS_HOME:-$HOME/.agents}"
 GEMINI_HOME="${GEMINI_HOME:-$HOME/.gemini/config}"
@@ -54,27 +55,128 @@ while (($#)); do
   shift
 done
 
+if common_dir="$(env -u GIT_DIR -u GIT_COMMON_DIR -u GIT_WORK_TREE git -C "$SCRIPT_DIR" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"; then
+  main_repo="$(dirname "$common_dir")"
+  if [[ "$(basename "$common_dir")" == ".git" && -d "$main_repo" ]]; then
+    main_repo="$(cd "$main_repo" && pwd -P)"
+    if [[ "$main_repo" != "$SCRIPT_DIR" ]]; then
+      if [[ -f "$main_repo/install.sh" ]]; then
+        echo "install.sh: running from worktree ($SCRIPT_DIR); using main checkout ($main_repo)"
+        REPO="$main_repo"
+      else
+        echo "install.sh: main checkout ($main_repo) lacks install.sh; falling back to $SCRIPT_DIR" >&2
+      fi
+    fi
+  fi
+fi
+
+WORKTREE_ROOTS=()
+while IFS= read -r wt_line; do
+  case "$wt_line" in
+    "worktree "*)
+      wt_path="${wt_line#worktree }"
+      if [[ -d "$wt_path" ]]; then
+        wt_path="$(cd "$wt_path" && pwd -P)"
+      fi
+      if [[ "$wt_path" != "$REPO" ]]; then
+        WORKTREE_ROOTS+=("$wt_path")
+      fi
+      ;;
+  esac
+done < <(env -u GIT_DIR -u GIT_COMMON_DIR -u GIT_WORK_TREE git -C "$REPO" worktree list --porcelain 2>/dev/null || true)
+
 mkdir -p "$CLAUDE_HOME/skills" "$CLAUDE_HOME/hooks" "$GEMINI_HOME/skills" "$CODEX_HOME/skills" "$CURSOR_HOME/skills" "$BIN_HOME"
 
 replace_destination() {  # dest
   local dest="$1"
   case "$dest" in
-    "$CLAUDE_HOME/skills/"*|"$AGENTS_HOME/skills/"*|"$GEMINI_HOME/skills/"*|"$GEMINI_HOME/hooks/"*|"$CODEX_HOME/skills/"*|"$CURSOR_HOME/skills/"*|"$CLAUDE_HOME/hooks/"*|"$CLAUDE_HOME/ps-release-workflow"|"$BIN_HOME/ps-skills-sync"|"$BIN_HOME/ps-work"|"$BIN_HOME/mesh"|"$BIN_HOME/mesh-run"|"$BIN_HOME/dispatch-agy-worker"|"$BIN_HOME/dispatch-codex-worker"|"$BIN_HOME/dispatch-cursor-worker"|"$BIN_HOME/dispatch-worker"|"$BIN_HOME/ratchet"|"$BIN_HOME/dispatch-thinker"|"$BIN_HOME/jev-gate"|"$BIN_HOME/vault-distill"|"$BIN_HOME/ps-skills-doctor"|"$BIN_HOME/ps-plugin-bridge"|"$BIN_HOME/sync-agent-rules"|"$BIN_HOME/vault-engine"|"$HOME/.gemini/antigravity-cli/bin/"*) ;;
+    "$CLAUDE_HOME/skills/"*|"$AGENTS_HOME/skills/"*|"$GEMINI_HOME/skills/"*|"$GEMINI_HOME/hooks/"*|"$CODEX_HOME/skills/"*|"$CURSOR_HOME/skills/"*|"$CLAUDE_HOME/hooks/"*|"$CLAUDE_HOME/ps-release-workflow"|"$BIN_HOME/psrw"|"$BIN_HOME/ps-skills-sync"|"$BIN_HOME/ps-work"|"$BIN_HOME/mesh"|"$BIN_HOME/mesh-run"|"$BIN_HOME/dispatch-agy-worker"|"$BIN_HOME/dispatch-codex-worker"|"$BIN_HOME/dispatch-cursor-worker"|"$BIN_HOME/dispatch-worker"|"$BIN_HOME/ratchet"|"$BIN_HOME/dispatch-thinker"|"$BIN_HOME/jev-gate"|"$BIN_HOME/vault-distill"|"$BIN_HOME/ps-skills-doctor"|"$BIN_HOME/ps-plugin-bridge"|"$BIN_HOME/sync-agent-rules"|"$BIN_HOME/vault-engine"|"$HOME/.gemini/antigravity-cli/bin/"*) ;;
     *) echo "refuse unsafe destination: $dest" >&2; return 1 ;;
   esac
   rm -rf -- "$dest"
 }
 
+resolve_link_target() {
+  local target="$1"
+  readlink -f "$target" 2>/dev/null || python3 - "$target" <<'PY' 2>/dev/null || readlink "$target"
+import os, sys
+print(os.path.realpath(sys.argv[1]))
+PY
+}
+
+resolve_raw_target() {
+  local dest="$1" raw="$2"
+  if command -v python3 >/dev/null 2>&1; then
+    python3 - "$dest" "$raw" <<'PY' 2>/dev/null && return 0
+import os, sys
+dest, raw = sys.argv[1], sys.argv[2]
+combined = raw if os.path.isabs(raw) else os.path.join(os.path.dirname(dest), raw)
+print(os.path.realpath(combined))
+PY
+  fi
+  if [[ "$raw" == /* ]]; then
+    printf '%s\n' "$raw"
+  else
+    printf '%s/%s\n' "$(cd "$(dirname "$dest")" && pwd -P)" "$raw"
+  fi
+}
+
+is_repo_worktree_path() {
+  local candidate="$1"
+  [[ -n "$candidate" ]] || return 1
+  if [[ "$candidate" == "$REPO/.claude/worktrees/"* ]]; then
+    return 0
+  fi
+  if (( ${#WORKTREE_ROOTS[@]} > 0 )); then
+    local wt
+    for wt in "${WORKTREE_ROOTS[@]}"; do
+      if [[ "$candidate" == "$wt" || "$candidate" == "$wt/"* ]]; then
+        return 0
+      fi
+    done
+  fi
+  return 1
+}
+
+is_our_repo_path() {
+  local candidate="$1"
+  [[ -n "$candidate" ]] || return 1
+  if [[ "$candidate" == "$REPO" || "$candidate" == "$REPO/"* ]]; then
+    return 0
+  fi
+  is_repo_worktree_path "$candidate"
+}
+
 link() {  # src dest
   local src="$1" dest="$2"
   if [[ -L "$dest" ]]; then
-    if [[ "$dest" -ef "$src" ]]; then
+    local raw_target resolved_raw resolved
+    raw_target="$(readlink "$dest" || true)"
+    if [[ ! -e "$dest" ]]; then
+      resolved_raw="$(resolve_raw_target "$dest" "$raw_target")"
+      if is_our_repo_path "$resolved_raw"; then
+        echo "replace (dangling symlink): $dest (was -> $raw_target)"
+        rm -f -- "$dest"
+      elif [[ "$FORCE" == "true" ]]; then
+        replace_destination "$dest"
+      else
+        echo "preserve (dangling foreign symlink): $dest" >&2
+        return
+      fi
+    elif [[ "$dest" -ef "$src" ]]; then
       rm -f -- "$dest"
-    elif [[ "$FORCE" == "true" ]]; then
-      replace_destination "$dest"
     else
-      echo "preserve (foreign symlink): $dest" >&2
-      return
+      resolved="$(resolve_link_target "$dest")"
+      resolved_raw="$(resolve_raw_target "$dest" "$raw_target")"
+      if is_repo_worktree_path "$resolved" || is_repo_worktree_path "$resolved_raw"; then
+        echo "replace (worktree symlink): $dest (was -> $raw_target)"
+        rm -f -- "$dest"
+      elif [[ "$FORCE" == "true" ]]; then
+        replace_destination "$dest"
+      else
+        echo "preserve (foreign symlink): $dest" >&2
+        return
+      fi
     fi
   elif [[ -e "$dest" ]]; then
     if [[ "$FORCE" == "true" ]]; then
@@ -475,6 +577,66 @@ EOF
   echo "  AI_AGENT_AUTO_DISPATCH_TIMEOUT=\"900\""
 }
 
+plist_needs_install() {
+  local plist="$1"
+  [[ -f "$plist" ]] || return 0
+  if command -v plutil >/dev/null 2>&1; then
+    plutil -lint "$plist" >/dev/null 2>&1 || return 0
+  fi
+  if command -v python3 >/dev/null 2>&1; then
+    if ! python3 - "$plist" <<'PY' >/dev/null 2>&1
+import os, plistlib, sys
+with open(sys.argv[1], "rb") as f:
+    data = plistlib.load(f)
+if not isinstance(data, dict):
+    sys.exit(1)
+label = data.get("Label")
+if not isinstance(label, str) or not label.strip():
+    sys.exit(1)
+prog_key = data.get("Program")
+prog_args = data.get("ProgramArguments")
+program = None
+if isinstance(prog_key, str) and prog_key.strip():
+    program = prog_key.strip()
+elif isinstance(prog_args, list) and prog_args and all(isinstance(x, str) and x.strip() for x in prog_args):
+    program = prog_args[0].strip()
+if not program:
+    sys.exit(1)
+PY
+    then
+      return 0
+    fi
+  fi
+  return 1
+}
+
+INSTALL_EXIT=0
+
+ensure_distill_schedule() {
+  if [[ "$(uname -s)" != "Darwin" ]]; then
+    echo "skip schedule: unsupported OS ($(uname -s))"
+    return 0
+  fi
+  if ! command -v launchctl >/dev/null 2>&1; then
+    echo "skip schedule: launchctl not found"
+    return 0
+  fi
+  if [[ ! -x "$REPO/bin/install-schedule.sh" ]]; then
+    echo "skip schedule: $REPO/bin/install-schedule.sh not executable"
+    return 0
+  fi
+  local plist="$HOME/Library/LaunchAgents/local.vault-distill.plist"
+  if plist_needs_install "$plist"; then
+    echo "Installing launchd schedule via $REPO/bin/install-schedule.sh..."
+    if ! "$REPO/bin/install-schedule.sh"; then
+      echo "warning: schedule install failed ($REPO/bin/install-schedule.sh); continuing installation" >&2
+      INSTALL_EXIT=1
+    fi
+  fi
+}
+
+ensure_distill_schedule
+
 configure_dispatch
 
 echo
@@ -485,6 +647,8 @@ if [[ -x "$REPO/bin/ps-skills-doctor" ]]; then
   echo
   "$REPO/bin/ps-skills-doctor" || true
 fi
+
+exit "$INSTALL_EXIT"
 
 
 

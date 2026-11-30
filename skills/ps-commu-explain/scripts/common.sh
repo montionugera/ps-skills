@@ -5,6 +5,15 @@ PS_COMMU_ROOT="/tmp/ps-commu"
 # Canonical root (macOS /tmp → /private/tmp); used for realpath guard comparisons only.
 _PS_COMMU_ROOT_REAL="$(python3 -c 'import os; print(os.path.realpath("/tmp/ps-commu"))')"
 
+# GNU stat (Linux) and BSD stat (macOS) take different flags; probe once.
+if stat --version >/dev/null 2>&1; then
+  path_mtime() { stat -c %Y "$1"; }
+  path_mode()  { stat -c %a "$1"; }
+else
+  path_mtime() { stat -f %m "$1"; }
+  path_mode()  { stat -f %Lp "$1"; }
+fi
+
 # Kill safety (spec D7): a PID belongs to a ps-commu server for <slug> only if its
 # command line (ps argv) contains the workspace path. Never kill an unverified PID.
 pid_has_marker() {  # pid slug
