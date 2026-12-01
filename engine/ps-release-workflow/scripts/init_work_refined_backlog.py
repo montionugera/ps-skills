@@ -36,6 +36,7 @@ from lib.git_ops import (
     remove_worktree,
 )
 from lib.owner import current_session_id, resolve_owner_id
+from lib.reconcile import reconcile_claims, reconcile_duplicate_worktrees
 from lib.repo import find_repo_root, is_ps_release_workflow_repo
 from lib.slug import slugify
 from lib.state import file_lock, mutate_state
@@ -138,6 +139,7 @@ def claim_feature(
     refined_cat = get_backlog_catalog_path(repo, "refined")
     # The claim ledger stays in the MAIN checkout (gitignored, host-local).
     claims_file = repo / ".claude" / "state" / "claims.json"
+    reconcile_claims(repo, refined_cat)
 
     if select_next:
         if reopen:
@@ -231,6 +233,12 @@ def claim_feature(
     created_branch = False
     reattached = False
     try:
+        reconcile_duplicate_worktrees(
+            repo,
+            refined_cat,
+            planned_worktree=(feature_id, worktree_path),
+            current_owner=owner,
+        )
         worktree_path.parent.mkdir(parents=True, exist_ok=True)
         if worktree_path.is_dir():
             reattached = True
@@ -330,6 +338,7 @@ def resume_feature(repo: Path, feature_id: str, *, owner: str) -> dict:
     wt = get_release_worktree(repo)
     refined_cat = get_backlog_catalog_path(repo, "refined")
     claims_file = repo / ".claude" / "state" / "claims.json"
+    reconcile_claims(repo, refined_cat)
 
     feat = find_entry(refined_cat, feature_id)
     if feat is None:
@@ -347,6 +356,13 @@ def resume_feature(repo: Path, feature_id: str, *, owner: str) -> dict:
     branch_name = f"feat/{feature_id}"
     wt_meta = repo / ".git" / "worktrees" / f"{feature_id}-{slug}"
     marker = wt_meta / "working-feature.json"
+
+    reconcile_duplicate_worktrees(
+        repo,
+        refined_cat,
+        planned_worktree=(feature_id, worktree_path),
+        current_owner=owner,
+    )
 
     recreated = False
     if worktree_path.is_dir() and wt_meta.is_dir():

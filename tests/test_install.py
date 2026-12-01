@@ -96,6 +96,26 @@ def test_installer_links_ps_work(tmp_path: Path) -> None:
         assert handoff_link.resolve() == (MAIN_REPO / "skills" / "handoff").resolve()
 
 
+def test_installer_links_psrw_gate_exec_and_respects_force(tmp_path: Path) -> None:
+    repo = _make_throwaway_repo(tmp_path, include_schedule=False)
+    home = tmp_path / "home"
+    installed = home / ".local" / "bin" / "psrw-gate-exec"
+    installed.parent.mkdir(parents=True)
+    foreign = tmp_path / "foreign-gate-exec"
+    foreign.write_text("foreign\n")
+    installed.symlink_to(foreign)
+
+    preserved = run_install(home, script=repo / "install.sh", cwd=repo)
+    assert preserved.returncode == 0, preserved.stderr
+    assert installed.resolve() == foreign.resolve()
+
+    replaced = run_install(home, "--force", script=repo / "install.sh", cwd=repo)
+    assert replaced.returncode == 0, replaced.stderr
+    assert installed.is_symlink()
+    assert installed.resolve() == (repo / "bin" / "psrw-gate-exec").resolve()
+    assert os.access(installed, os.X_OK)
+
+
 def test_installer_replaces_foreign_ps_work_only_with_force(tmp_path: Path) -> None:
     home = tmp_path / "home"
     installed = home / ".local" / "bin" / "ps-work"
@@ -185,6 +205,7 @@ def _make_throwaway_repo(root: Path, include_schedule: bool = True) -> Path:
     for name in (
         "ps-skills-sync",
         "ps-work",
+        "psrw-gate-exec",
         "mesh",
         "mesh-run",
         "dispatch-agy-worker",

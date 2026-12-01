@@ -90,7 +90,7 @@ mkdir -p "$CLAUDE_HOME/skills" "$CLAUDE_HOME/hooks" "$GEMINI_HOME/skills" "$CODE
 replace_destination() {  # dest
   local dest="$1"
   case "$dest" in
-    "$CLAUDE_HOME/skills/"*|"$AGENTS_HOME/skills/"*|"$GEMINI_HOME/skills/"*|"$GEMINI_HOME/hooks/"*|"$CODEX_HOME/skills/"*|"$CURSOR_HOME/skills/"*|"$CLAUDE_HOME/hooks/"*|"$CLAUDE_HOME/ps-release-workflow"|"$BIN_HOME/psrw"|"$BIN_HOME/ps-skills-sync"|"$BIN_HOME/ps-work"|"$BIN_HOME/mesh"|"$BIN_HOME/mesh-run"|"$BIN_HOME/dispatch-agy-worker"|"$BIN_HOME/dispatch-codex-worker"|"$BIN_HOME/dispatch-cursor-worker"|"$BIN_HOME/dispatch-worker"|"$BIN_HOME/ratchet"|"$BIN_HOME/gh-repo-runner"|"$BIN_HOME/dispatch-thinker"|"$BIN_HOME/jev-gate"|"$BIN_HOME/vault-distill"|"$BIN_HOME/ps-skills-doctor"|"$BIN_HOME/ps-plugin-bridge"|"$BIN_HOME/sync-agent-rules"|"$BIN_HOME/vault-engine"|"$HOME/.gemini/antigravity-cli/bin/"*) ;;
+    "$CLAUDE_HOME/skills/"*|"$AGENTS_HOME/skills/"*|"$GEMINI_HOME/skills/"*|"$GEMINI_HOME/hooks/"*|"$CODEX_HOME/skills/"*|"$CURSOR_HOME/skills/"*|"$CLAUDE_HOME/hooks/"*|"$CLAUDE_HOME/ps-release-workflow"|"$BIN_HOME/psrw"|"$BIN_HOME/psrw-gate-exec"|"$BIN_HOME/ps-skills-sync"|"$BIN_HOME/ps-work"|"$BIN_HOME/mesh"|"$BIN_HOME/mesh-run"|"$BIN_HOME/dispatch-agy-worker"|"$BIN_HOME/dispatch-codex-worker"|"$BIN_HOME/dispatch-cursor-worker"|"$BIN_HOME/dispatch-worker"|"$BIN_HOME/ratchet"|"$BIN_HOME/gh-repo-runner"|"$BIN_HOME/dispatch-thinker"|"$BIN_HOME/jev-gate"|"$BIN_HOME/vault-distill"|"$BIN_HOME/ps-skills-doctor"|"$BIN_HOME/ps-plugin-bridge"|"$BIN_HOME/sync-agent-rules"|"$BIN_HOME/vault-engine"|"$HOME/.gemini/antigravity-cli/bin/"*) ;;
     *) echo "refuse unsafe destination: $dest" >&2; return 1 ;;
   esac
   rm -rf -- "$dest"
@@ -230,6 +230,7 @@ if [[ -d "$HOME/.t3/userdata/providers/antigravity" ]]; then
 fi
 link "$REPO/engine/ps-release-workflow" "$CLAUDE_HOME/ps-release-workflow"
 link "$REPO/engine/ps-release-workflow/bin/psrw" "$BIN_HOME/psrw"
+link "$REPO/bin/psrw-gate-exec" "$BIN_HOME/psrw-gate-exec"
 link "$REPO/bin/ps-skills-sync" "$BIN_HOME/ps-skills-sync"
 link "$REPO/bin/ps-work" "$BIN_HOME/ps-work"
 link "$REPO/bin/mesh" "$BIN_HOME/mesh"
@@ -329,7 +330,7 @@ reconcile_parity() {
   # Link critical binaries to Antigravity CLI bin if present
   local agy_bin="$HOME/.gemini/antigravity-cli/bin"
   if [[ -d "$agy_bin" ]]; then
-    for b in dispatch-worker dispatch-thinker dispatch-agy-worker dispatch-codex-worker dispatch-cursor-worker jev-gate ps-skills-sync ps-skills-doctor ps-plugin-bridge mesh mesh-run; do
+    for b in dispatch-worker dispatch-thinker dispatch-agy-worker dispatch-codex-worker dispatch-cursor-worker jev-gate ps-skills-sync ps-skills-doctor ps-plugin-bridge psrw-gate-exec mesh mesh-run; do
       if [[ -f "$REPO/bin/$b" ]]; then
         link "$REPO/bin/$b" "$agy_bin/$b"
       fi

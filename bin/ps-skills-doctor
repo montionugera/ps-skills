@@ -21,6 +21,7 @@ from pathlib import Path
 
 MANAGED_BINS = (
     "psrw",
+    "psrw-gate-exec",
     "ps-skills-sync",
     "ps-work",
     "mesh",
