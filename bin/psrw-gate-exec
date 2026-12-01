@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+"""Acquire a machine-wide psrw gate_slot(label), execute <cmd...>, and exit with its code."""
+
+import os
+import signal
+import subprocess
+import sys
+from pathlib import Path
+
+USAGE = "usage: psrw-gate-exec <label> -- <cmd...>"
+
+
+def _load_gate_slot():
+    here = Path(__file__).resolve()
+    claude_home = Path(os.environ.get("CLAUDE_HOME") or str(Path.home() / ".claude"))
+    candidates = [
+        here.parent.parent / "engine" / "ps-release-workflow",
+        claude_home / "ps-release-workflow",
+    ]
+    for root in candidates:
+        if (root / "lib" / "gate_lock.py").is_file():
+            sys.path.insert(0, str(root))
+            from lib.gate_lock import gate_slot
+            return gate_slot
+    raise RuntimeError(
+        "cannot locate ps-release-workflow/lib/gate_lock.py "
+        f"(checked {', '.join(str(p) for p in candidates)})"
+    )
+
+
+def _parse_args(argv: list[str]) -> tuple[str | None, list[str]]:
+    if "--" not in argv:
+        if any(a in ("-h", "--help") for a in argv):
+            return None, []
+        raise ValueError(f"missing '--' separator\n{USAGE}")
+
+    sep = argv.index("--")
+    before = argv[:sep]
+    cmd = argv[sep + 1:]
+
+    if any(a in ("-h", "--help") for a in before):
+        return None, []
+    if len(before) != 1 or not before[0].strip():
+        raise ValueError(f"expected exactly one <label> before '--'\n{USAGE}")
+    if not cmd:
+        raise ValueError(f"missing <cmd...> after '--'\n{USAGE}")
+    return before[0], cmd
+
+
+def _run_child(cmd: list[str]) -> int:
+    proc = subprocess.Popen(cmd)
+
+    def _forward(signum, _frame):
+        if proc.poll() is None:
+            proc.send_signal(signum)
+
+    prev_term = signal.signal(signal.SIGTERM, _forward)
+    try:
+        while True:
+            try:
+                rc = proc.wait()
+                break
+            except KeyboardInterrupt:
+                if proc.poll() is None:
+                    proc.send_signal(signal.SIGINT)
+    finally:
+        signal.signal(signal.SIGTERM, prev_term)
+
+    return 128 + (-rc) if rc < 0 else rc
+
+
+def main(argv: list[str]) -> int:
+    try:
+        label, cmd = _parse_args(argv)
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+
+    if label is None:
+        print(USAGE)
+        print("Acquires a psrw gate_slot(<label>), runs <cmd...>, and exits with its status.")
+        return 0
+
+    try:
+        gate_slot = _load_gate_slot()
+    except RuntimeError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+
+    try:
+        with gate_slot(label):
+            try:
+                return _run_child(cmd)
+            except FileNotFoundError:
+                print(f"ERROR: command not found: {cmd[0]}", file=sys.stderr)
+                return 127
+            except OSError as exc:
+                print(f"ERROR: cannot execute {cmd[0]}: {exc}", file=sys.stderr)
+                return 126
+    except TimeoutError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

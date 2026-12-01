@@ -99,7 +99,7 @@ A gate that cannot get a slot prints `[gate-lock] ... waiting` and retries every
 
 | Env var | Default | Meaning |
 |---|---|---|
-| `PSRW_GATE_SLOTS` | auto | Max gates running at once on this machine. Unset: `1` while an iOS simulator is booted (`xcrun simctl list devices booted`) or swap is more than 70% used, else `2`. The choice and its reason print once as `[gate-lock] N gate slot(s): ...`. A set value always wins |
+| `PSRW_GATE_SLOTS` | auto | Max gates running at once on this machine. Unset: `1` while an iOS simulator is booted (`xcrun simctl list devices booted`) or swap is more than 70% used, else `2`. The choice and its reason print once as `[gate-lock] N gate slot(s): ...`. A set value is honored up to 85% swap; above 85% swap (`SWAP_CRITICAL`), slots are hard-clamped to `1` |
 | `PSRW_GATE_TIMES` | `~/.cache/psrw/gate-times.jsonl` | Timing log: one JSON line per real Gate 1 / Gate 2 run (`repo`, `gate`, `feature`, `start`, `duration_s`, `result`). Read it with `psrw gate-times`. A write failure only warns |
 | `PSRW_GATE_LOCK_DIR` | `~/.cache/psrw/gate-locks` | Where slot files live (`flock`; released by the kernel if a gate dies) |
 | `PSRW_MAX_WIP` | `3` | Features one repo may have claimed at once. `psrw claim` refuses a new claim at the limit; `--resume` and `--reopen` are exempt. `0` disables |

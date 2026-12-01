@@ -5,6 +5,7 @@ import pytest
 from lib import gate_lock
 
 REAL_AUTO_SLOTS = gate_lock._auto_slots
+REAL_SWAP_USED_FRACTION = gate_lock._swap_used_fraction
 
 
 def test_second_holder_times_out_when_only_one_slot(tmp_path, monkeypatch):
@@ -86,15 +87,47 @@ def test_auto_slots_follow_memory_pressure(monkeypatch, capsys, booted, swap, ex
     assert f"{expected} gate slot(s)" in err
 
 
-def test_explicit_env_beats_memory_pressure(monkeypatch, capsys):
-    _real_auto(monkeypatch, booted=True, swap=0.99)
+def test_explicit_env_beats_memory_pressure_below_critical_swap(monkeypatch, capsys):
+    _real_auto(monkeypatch, booted=True, swap=0.80)
     monkeypatch.setenv("PSRW_GATE_SLOTS", "2")
     assert gate_lock._slots_from_env() == 2
     assert "PSRW_GATE_SLOTS" in capsys.readouterr().err
 
 
+def test_critical_swap_clamps_explicit_env_to_one(monkeypatch, capsys):
+    _real_auto(monkeypatch, booted=False, swap=0.90)
+    monkeypatch.setenv("PSRW_GATE_SLOTS", "2")
+    assert gate_lock.SWAP_CRITICAL == pytest.approx(0.85)
+    assert gate_lock._slots_from_env() == 1
+    err = capsys.readouterr().err
+    assert "[gate-lock] 1 gate slot(s): swap 90% used (> 85%, clamped from PSRW_GATE_SLOTS=2)" in err
+
+
+def test_explicit_env_honored_when_swap_is_low_or_at_boundary(monkeypatch, capsys):
+    for swap in (0.60, 0.85, None):
+        _real_auto(monkeypatch, booted=False, swap=swap)
+        monkeypatch.setenv("PSRW_GATE_SLOTS", "2")
+        assert gate_lock._slots_from_env() == 2
+        assert "PSRW_GATE_SLOTS" in capsys.readouterr().err
+
+
+def test_unset_env_auto_throttles_above_swap_pressure(monkeypatch, capsys):
+    _real_auto(monkeypatch, booted=False, swap=0.75)
+    assert gate_lock._slots_from_env() == 1
+    assert "swap 75% used" in capsys.readouterr().err
+
+
+def test_critical_swap_clamps_higher_explicit_env_value(monkeypatch, capsys):
+    _real_auto(monkeypatch, booted=False, swap=0.96)
+    monkeypatch.setenv("PSRW_GATE_SLOTS", "4")
+    assert gate_lock._slots_from_env() == 1
+    err = capsys.readouterr().err
+    assert "[gate-lock] 1 gate slot(s): swap 96% used (> 85%, clamped from PSRW_GATE_SLOTS=4)" in err
+
+
 def test_macos_swapusage_is_parsed(monkeypatch):
     out = "total = 10240.00M  used = 9137.56M  free = 1102.44M  (encrypted)\n"
+    monkeypatch.setattr(gate_lock, "_swap_used_fraction", REAL_SWAP_USED_FRACTION)
     monkeypatch.setattr(gate_lock.sys, "platform", "darwin")
     monkeypatch.setattr(gate_lock.subprocess, "run",
                         lambda *a, **k: gate_lock.subprocess.CompletedProcess(a, 0, out, ""))
@@ -103,6 +136,7 @@ def test_macos_swapusage_is_parsed(monkeypatch):
 
 def test_macos_zero_swap_is_unknown(monkeypatch):
     out = "total = 0.00M  used = 0.00M  free = 0.00M  (encrypted)\n"
+    monkeypatch.setattr(gate_lock, "_swap_used_fraction", REAL_SWAP_USED_FRACTION)
     monkeypatch.setattr(gate_lock.sys, "platform", "darwin")
     monkeypatch.setattr(gate_lock.subprocess, "run",
                         lambda *a, **k: gate_lock.subprocess.CompletedProcess(a, 0, out, ""))
@@ -113,6 +147,7 @@ def test_linux_meminfo_swap_is_parsed(monkeypatch, tmp_path):
     meminfo = tmp_path / "meminfo"
     meminfo.write_text("MemTotal: 100 kB\nSwapTotal:   1000 kB\nSwapFree:     200 kB\n")
     real_path = gate_lock.Path
+    monkeypatch.setattr(gate_lock, "_swap_used_fraction", REAL_SWAP_USED_FRACTION)
     monkeypatch.setattr(gate_lock.sys, "platform", "linux")
     monkeypatch.setattr(gate_lock, "Path", lambda p: meminfo if p == "/proc/meminfo" else real_path(p))
     assert gate_lock._swap_used_fraction() == pytest.approx(0.8)

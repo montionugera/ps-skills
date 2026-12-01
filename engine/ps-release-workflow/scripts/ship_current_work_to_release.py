@@ -35,6 +35,7 @@ from lib.main_sync import (
     MainSyncConflictError, missing_main_commits, resolve_main_ref, sync_main_into_release,
 )
 from lib.release_freeze import ReleaseFrozenError, frozen_error, frozen_since
+from lib.reconcile import reconcile_claims, reconcile_duplicate_worktrees
 from lib.repo import find_repo_root, is_ps_release_workflow_repo
 from lib.shipped_unmerged import unmerged_commits, unmerged_warning
 from lib.slug import slugify
@@ -387,6 +388,14 @@ def ship_current_work(
         rc, _entry = run_and_record(repo, rel_wt, epic_cat, epic_id, features, cas_sha,
                                      epic_dir, release_version)
         epic_outcome = {"epic": epic_id, "rc": rc, "sha": cas_sha}
+
+    reconcile_claims(repo, refined_cat, force_prune={feature_id})
+    reconcile_duplicate_worktrees(
+        repo,
+        refined_cat,
+        active_worktree=worktree,
+        current_owner=marker.get("owner"),
+    )
 
     teardown_status = None
     if teardown:

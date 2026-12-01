@@ -18,6 +18,7 @@ LOCK_DIR = _DEFAULT_LOCK_DIR
 SLOTS = 2
 DEFAULT_TIMEOUT = 120.0
 SWAP_PRESSURE = 0.70
+SWAP_CRITICAL = 0.85
 _UNIT_MB = {"K": 1 / 1024, "M": 1.0, "G": 1024.0}
 _announced = False
 
@@ -45,8 +46,11 @@ def _simulator_booted() -> bool:
 def _swap_used_fraction():
     """Fraction of swap in use, or None when there is no swap or it cannot be read."""
     if sys.platform == "darwin":
+        sysctl_bin = shutil.which("sysctl") or (
+            "/usr/sbin/sysctl" if Path("/usr/sbin/sysctl").is_file() else "sysctl"
+        )
         try:
-            out = subprocess.run(["sysctl", "-n", "vm.swapusage"],
+            out = subprocess.run([sysctl_bin, "-n", "vm.swapusage"],
                                  capture_output=True, text=True, timeout=5).stdout
         except (OSError, subprocess.SubprocessError):
             return None
@@ -79,15 +83,26 @@ def _slots_from_env():
     if SLOTS != 2:
         return SLOTS
     raw = os.environ.get("PSRW_GATE_SLOTS", "").strip()
+    clamped = False
     try:
-        slots, reason = max(1, int(raw)), "PSRW_GATE_SLOTS"
+        env_slots = max(1, int(raw))
+        swap = _swap_used_fraction() if env_slots >= 2 else None
+        if swap is not None and swap > SWAP_CRITICAL:
+            slots = 1
+            clamped = True
+            reason = (
+                f"swap {swap:.0%} used (> {SWAP_CRITICAL:.0%}, "
+                f"clamped from PSRW_GATE_SLOTS={env_slots})"
+            )
+        else:
+            slots, reason = env_slots, "PSRW_GATE_SLOTS"
     except ValueError:
         slots, reason = _auto_slots()
         if raw:
             reason += f" (ignored invalid PSRW_GATE_SLOTS={raw!r})"
-    if not _announced:
+    if not _announced or (clamped and _announced != "clamped"):
         print(f"[gate-lock] {slots} gate slot(s): {reason}", file=sys.stderr)
-        _announced = True
+        _announced = "clamped" if clamped else True
     return slots
 
 
@@ -152,4 +167,4 @@ def gate_slot(label, poll=5.0, timeout=None):
                 file=sys.stderr,
             )
             announced = True
-        time.sleep(poll)
+        time.sleep(min(poll, max(0.0, deadline - time.monotonic())))
