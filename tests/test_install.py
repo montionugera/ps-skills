@@ -254,6 +254,20 @@ def test_installer_from_worktree_links_to_main_checkout(tmp_path: Path) -> None:
         assert ".claude/worktrees/" not in str(link_path.resolve())
 
 
+def test_installer_skips_a_bin_the_main_checkout_does_not_have_yet(tmp_path: Path) -> None:
+    repo = _make_throwaway_repo(tmp_path, include_schedule=False)
+    (repo / "bin" / "gh-repo-runner").unlink()
+    home = tmp_path / "home"
+    home.mkdir()
+
+    result = run_install(home, script=repo / "install.sh", cwd=repo)
+
+    assert result.returncode == 0, result.stderr
+    assert "skip (not in" in result.stderr and "gh-repo-runner" in result.stderr
+    assert not (home / ".local" / "bin" / "gh-repo-runner").exists()
+    assert (home / ".local" / "bin" / "vault-distill").is_symlink()
+
+
 def test_installer_repoints_worktree_and_dangling_links_preserves_foreign(tmp_path: Path) -> None:
     repo = _make_throwaway_repo(tmp_path, include_schedule=False)
     release_wt = _add_worktree(repo, ".claude/worktrees/_release", "release/1.0")
