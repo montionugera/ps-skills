@@ -21,10 +21,10 @@ EOF
 [ $# -eq 2 ] || { usage >&2; exit 2; }
 REPO="$1"
 CMD="$2"
-case "${REPO}" in
-    */*) ;;
-    *) echo "error: repo must be owner/name, got '${REPO}'" >&2; exit 2 ;;
-esac
+if ! [[ "${REPO}" =~ ^[A-Za-z0-9-]+/[A-Za-z0-9_][A-Za-z0-9_-]*$ ]]; then
+    echo "error: repo must be owner/name (letters, digits, - and _), got '${REPO}'" >&2
+    exit 2
+fi
 NAME="${REPO#*/}"
 CONTAINER="${NAME}-runner"
 RUNNER_NAME="${RUNNER_NAME:-$(hostname -s)-${NAME}}"
@@ -42,6 +42,19 @@ require_private() {
     fi
 }
 
+NOT_SET="(not set: workflows use their self-hosted default)"
+ci_runner_var() {
+    local out
+    if out="$(gh variable get CI_RUNNER --repo "${REPO}" 2>&1)"; then
+        printf '%s\n' "${out}"
+    elif printf '%s' "${out}" | grep -qi "not found"; then
+        printf '%s\n' "${NOT_SET}"
+    else
+        echo "error: cannot read CI_RUNNER on ${REPO}: ${out}" >&2
+        exit 1
+    fi
+}
+
 case "${CMD}" in
     start)
         require_private
@@ -55,6 +68,10 @@ case "${CMD}" in
         fi
         echo "==> Registering ${RUNNER_NAME} on ${REPO} (labels ${RUNNER_LABELS})"
         RUNNER_TOKEN="$(gh api -X POST "repos/${REPO}/actions/runners/registration-token" --jq '.token')"
+        if [ -z "${RUNNER_TOKEN}" ] || [ "${RUNNER_TOKEN}" = null ]; then
+            echo "error: gh returned no registration token for ${REPO}" >&2
+            exit 1
+        fi
         export RUNNER_TOKEN
         # FORCE_RECONFIGURE=0: register once; a restart reuses .runner instead of the expired token in the env.
         docker run -d \
@@ -71,9 +88,16 @@ case "${CMD}" in
             -v "${NAME}_runner_playwright:/home/runner/.cache/ms-playwright" \
             "${IMAGE}" >/dev/null
         unset RUNNER_TOKEN
+        sleep "${START_CHECK_SECONDS:-5}"
+        if [ "$(docker inspect -f '{{.State.Running}}' "${CONTAINER}")" != true ]; then
+            echo "error: ${CONTAINER} is not running; last log lines:" >&2
+            docker logs --tail 20 "${CONTAINER}" >&2 || true
+            exit 1
+        fi
         echo "✅ ${CONTAINER} started. Check: gh-repo-runner ${REPO} status"
         ;;
     status)
+        require_private
         echo "=== Local container ==="
         docker ps -a --filter "name=^${CONTAINER}$" --format "table {{.Names}}\t{{.Status}}\t{{.Image}}"
         echo
@@ -82,19 +106,20 @@ case "${CMD}" in
             --jq '.runners[] | "\(.id)\t\(.name)\t\(.status)\tbusy=\(.busy)\t\(.os)\tlabels=\([.labels[].name] | join(","))"'
         echo
         echo "=== CI_RUNNER variable ==="
-        gh variable get CI_RUNNER --repo "${REPO}" 2>/dev/null || echo "(not set: workflows use their self-hosted default)"
+        ci_runner_var
         ;;
     logs)
         docker logs -f "${CONTAINER}"
         ;;
     stop)
-        if [ -n "$(docker ps -q -f "name=^${CONTAINER}$")" ]; then
-            TOKEN="$(gh api -X POST "repos/${REPO}/actions/runners/remove-token" --jq '.token' || true)"
-            if [ -n "${TOKEN}" ]; then
-                docker exec "${CONTAINER}" ./config.sh remove --token "${TOKEN}" >/dev/null || true
-            fi
+        ids="$(gh api "repos/${REPO}/actions/runners" --jq ".runners[] | select(.name == \"${RUNNER_NAME}\") | .id")"
+        for id in ${ids}; do
+            gh api -X DELETE "repos/${REPO}/actions/runners/${id}"
+            echo "==> Deregistered runner ${id} (${RUNNER_NAME}) from ${REPO}"
+        done
+        if [ -n "$(docker ps -a -q -f "name=^${CONTAINER}$")" ]; then
+            docker rm -f "${CONTAINER}" >/dev/null
         fi
-        docker rm -f "${CONTAINER}" >/dev/null 2>&1 || true
         echo "✅ ${CONTAINER} removed (volumes ${NAME}_runner_work / ${NAME}_runner_playwright kept)."
         ;;
     use-hosted)
@@ -102,7 +127,9 @@ case "${CMD}" in
         echo "✅ CI_RUNNER=${HOSTED}: ${REPO} CI uses GitHub-hosted runners (billed minutes)."
         ;;
     use-self-hosted)
-        gh variable delete CI_RUNNER --repo "${REPO}" 2>/dev/null || true
+        if [ "$(ci_runner_var)" != "${NOT_SET}" ]; then
+            gh variable delete CI_RUNNER --repo "${REPO}"
+        fi
         echo "✅ CI_RUNNER cleared: ${REPO} CI uses its self-hosted default."
         ;;
     *)

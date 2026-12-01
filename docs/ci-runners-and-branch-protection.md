@@ -21,8 +21,16 @@ the PR gate is off.
 - **Not ephemeral:** an ephemeral runner needs a fresh token per job, which means a PAT inside the container or a host
   supervisor loop. Persistent `--restart unless-stopped` containers are accepted; revisit if a repo gets outside
   collaborators.
-- **Public repos never get a self-hosted runner** (`gh-repo-runner` refuses them): a fork PR could run code on a host
-  whose `docker.sock` reaches the Mac. Public repos stay on hosted runners; they are free.
+- **Trust model, read this first:** a self-hosted job has the power of the Mac user. Through the mounted
+  `docker.sock` any step can start a container that mounts `/Users` (OrbStack shares it) and read `~/.kube`, `~/.ssh`
+  and file-stored tokens, and it can `docker exec` into other repos' runner containers. So every dependency of every
+  private repo with a runner is trusted code, the repos are not isolated from each other, and keeping deploy jobs on
+  hosted runners protects the CI secrets only, not the Mac's own credentials. This is accepted while the owner is the
+  only collaborator; a socket proxy or a separate VM with no `/Users` share is the upgrade path.
+- The registration token stays in the container env (and so in every job step's env) until it expires (~1 h).
+- **Public repos never get a self-hosted runner** (`gh-repo-runner start` refuses them, `status` fails loudly if a
+  repo has gone public): a fork PR could run code on this host. Run `gh-repo-runner <repo> stop` **before** making a
+  repo public. Public repos stay on hosted runners; they are free.
 
 ## Which jobs run where
 
