@@ -198,6 +198,7 @@ def _make_throwaway_repo(root: Path, include_schedule: bool = True) -> Path:
         "ps-plugin-bridge",
         "sync-agent-rules",
         "ratchet",
+        "gh-repo-runner",
     ):
         p = repo / "bin" / name
         p.write_text("#!/bin/sh\nexit 0\n")
