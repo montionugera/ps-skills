@@ -289,3 +289,39 @@ def test_ship_absorbs_a_hotfix_that_lands_during_gate1(
     res = ship_current_work(wt)
     assert res["main_synced"] == 1
     assert (_rel_wt(repo) / "hotfix.txt").exists()
+
+
+def test_resolve_main_ref_handles_git_fetch_timeout_gracefully(
+    tmp_repo_with_release: Path, monkeypatch, capsys
+):
+    import lib.git_ops as git_ops
+
+    repo = tmp_repo_with_release
+    real_run = git_ops.subprocess.run
+    seen_timeouts: list[float | None] = []
+
+    def timeout_on_fetch(cmd, *args, **kwargs):
+        if isinstance(cmd, list) and cmd[:2] == ["git", "fetch"]:
+            seen_timeouts.append(kwargs.get("timeout"))
+            raise subprocess.TimeoutExpired(cmd=cmd, timeout=kwargs.get("timeout") or 30)
+        return real_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(git_ops.subprocess, "run", timeout_on_fetch)
+    monkeypatch.setenv("PSRW_GIT_FETCH_TIMEOUT", "12.5")
+
+    assert resolve_main_ref(repo) == "origin/main"
+    assert "timed out after 12.5s" in capsys.readouterr().err
+    with pytest.raises(MainUnreachableError, match="timed out after 12.5s"):
+        resolve_main_ref(repo, strict=True)
+    assert seen_timeouts == [12.5, 12.5]
+
+
+@pytest.mark.parametrize("raw,expected", [(None, 30.0), ("", 30.0), ("0", 30.0), ("-5", 30.0), ("abc", 30.0), ("nan", 30.0), ("15", 15.0)])
+def test_fetch_timeout_env_parsing(monkeypatch, raw, expected):
+    from lib.git_ops import fetch_timeout
+
+    if raw is None:
+        monkeypatch.delenv("PSRW_GIT_FETCH_TIMEOUT", raising=False)
+    else:
+        monkeypatch.setenv("PSRW_GIT_FETCH_TIMEOUT", raw)
+    assert fetch_timeout() == expected

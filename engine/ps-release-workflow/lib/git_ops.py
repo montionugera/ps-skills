@@ -1,16 +1,56 @@
+import math
+import os
 import shutil
 import subprocess
 import sys
 from collections.abc import Iterable
 from pathlib import Path
 
+DEFAULT_FETCH_TIMEOUT = 30.0
+
 
 class GitError(Exception):
     """Raised when a git command fails."""
 
 
-def _run(cwd: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
-    cp = subprocess.run(["git"] + list(args), cwd=cwd, capture_output=True, text=True)
+def fetch_timeout(timeout: float | None = None) -> float:
+    """Return git fetch timeout in seconds (PSRW_GIT_FETCH_TIMEOUT, default 30s)."""
+    if timeout is not None:
+        return float(timeout)
+    raw = os.environ.get("PSRW_GIT_FETCH_TIMEOUT", "").strip()
+    if raw:
+        try:
+            val = float(raw)
+            if math.isfinite(val) and val > 0:
+                return val
+        except ValueError:
+            pass
+    return DEFAULT_FETCH_TIMEOUT
+
+
+def _run(
+    cwd: Path, *args: str, check: bool = True, timeout: float | None = None
+) -> subprocess.CompletedProcess:
+    try:
+        cp = subprocess.run(
+            ["git"] + list(args),
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired as e:
+        msg = f"git {' '.join(args)} timed out after {timeout}s"
+        if check:
+            raise GitError(msg) from e
+        stderr = e.stderr.decode(errors="replace") if isinstance(e.stderr, bytes) else (e.stderr or "")
+        stdout = e.stdout.decode(errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
+        return subprocess.CompletedProcess(
+            ["git"] + list(args),
+            returncode=124,
+            stdout=stdout,
+            stderr=f"{stderr}\n{msg}".strip() if stderr else msg,
+        )
     if check and cp.returncode != 0:
         raise GitError(f"git {' '.join(args)} failed: {cp.stderr}")
     return cp
@@ -164,7 +204,7 @@ def fetch_and_ff_main(cwd: Path, remote: str = "origin", branch: str = "main") -
     """
     if not has_origin(cwd):
         return
-    _run(cwd, "fetch", remote, branch)
+    _run(cwd, "fetch", remote, branch, timeout=fetch_timeout())
     _run(cwd, "checkout", branch)
     _run(cwd, "merge", "--ff-only", f"{remote}/{branch}")
 

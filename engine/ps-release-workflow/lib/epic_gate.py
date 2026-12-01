@@ -76,7 +76,9 @@ def run_epic_check(
             if epic_dir is not None:
                 scratch.mkdir(parents=True, exist_ok=True)
                 env["PSRW_EPIC_DIR"] = str(scratch)
-            proc = subprocess.run([str(hook)], cwd=snapshot, env={**os.environ, **env})
+            proc = subprocess.run(
+                [str(hook)], cwd=snapshot, env={**os.environ, **env}, stdin=subprocess.DEVNULL
+            )
             return proc.returncode
         finally:
             if epic_dir is not None and scratch.exists():

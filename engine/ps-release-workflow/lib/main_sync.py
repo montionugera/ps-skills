@@ -9,10 +9,11 @@ _release worktree, or refuse loudly with the exact manual command.
 Callers MUST hold file_lock(rel_wt) around sync_main_into_release: it mutates
 the shared _release worktree exactly like ship's feature merge does.
 """
+import subprocess
 import sys
 from pathlib import Path
 
-from lib.git_ops import GitError, _run as git_run
+from lib.git_ops import GitError, _run as git_run, fetch_timeout
 
 
 class MainSyncConflictError(Exception):
@@ -40,7 +41,18 @@ def resolve_main_ref(repo: Path, *, strict: bool = False) -> str:
     or, with strict=True, raises MainUnreachableError instead."""
     repo = Path(repo)
     if git_run(repo, "remote", "get-url", "origin", check=False).returncode == 0:
-        fetched = git_run(repo, "fetch", "-q", "origin", "main", check=False)
+        timeout = fetch_timeout()
+        try:
+            fetched = git_run(
+                repo, "fetch", "-q", "origin", "main", check=False, timeout=timeout
+            )
+        except subprocess.TimeoutExpired:
+            fetched = subprocess.CompletedProcess(
+                ["git", "fetch", "-q", "origin", "main"],
+                returncode=124,
+                stdout="",
+                stderr=f"git fetch -q origin main timed out after {timeout}s",
+            )
         if fetched.returncode != 0:
             detail = fetched.stderr.strip() or "git fetch origin main exited non-zero"
             if strict:
