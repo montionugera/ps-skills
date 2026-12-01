@@ -1,0 +1,112 @@
+#!/usr/bin/env bash
+# Run one self-hosted GitHub Actions runner container per private repo on this Docker host (OrbStack, linux/arm64).
+# Same method as quant/deploy/github-runner/manage-runner.sh, generic over the repo. Policy: docs/ci-runners-and-branch-protection.md
+set -euo pipefail
+
+usage() {
+    cat <<'EOF'
+Usage: gh-repo-runner <owner/repo> <command>
+
+  start            Mint a registration token with gh (never printed) and start container <repo>-runner
+  status           Container state, runners registered on the repo, CI_RUNNER value
+  logs             Follow the runner container log
+  stop             Deregister the runner and remove the container (work volumes are kept)
+  use-hosted       Set CI_RUNNER='["ubuntu-24.04"]': workflows fall back to GitHub-hosted (billed) runners
+  use-self-hosted  Delete CI_RUNNER: workflows use their default ["self-hosted","linux"]
+
+Env overrides: IMAGE, JOY_RUNNER_DIR, RUNNER_LABELS, RUNNER_NAME.
+EOF
+}
+
+[ $# -eq 2 ] || { usage >&2; exit 2; }
+REPO="$1"
+CMD="$2"
+case "${REPO}" in
+    */*) ;;
+    *) echo "error: repo must be owner/name, got '${REPO}'" >&2; exit 2 ;;
+esac
+NAME="${REPO#*/}"
+CONTAINER="${NAME}-runner"
+RUNNER_NAME="${RUNNER_NAME:-$(hostname -s)-${NAME}}"
+RUNNER_LABELS="${RUNNER_LABELS:-self-hosted,linux}"
+IMAGE="${IMAGE:-joy-data-platform/github-runner:latest}"
+JOY_RUNNER_DIR="${JOY_RUNNER_DIR:-$HOME/Workspace/repos/joy-data-platform/deploy/github-runner}"
+HOSTED='["ubuntu-24.04"]'
+
+require_private() {
+    local vis
+    vis="$(gh api "repos/${REPO}" --jq '.visibility')"
+    if [ "${vis}" != "private" ]; then
+        echo "error: ${REPO} is ${vis}; self-hosted runners are for private repos only (fork PRs could run code on this host)" >&2
+        exit 3
+    fi
+}
+
+case "${CMD}" in
+    start)
+        require_private
+        if [ -n "$(docker ps -a -q -f "name=^${CONTAINER}$")" ]; then
+            echo "${CONTAINER} already exists; run 'gh-repo-runner ${REPO} stop' first to recreate it." >&2
+            exit 1
+        fi
+        if ! docker image inspect "${IMAGE}" >/dev/null 2>&1; then
+            echo "==> ${IMAGE} not found; building it from ${JOY_RUNNER_DIR}"
+            docker build -t "${IMAGE}" "${JOY_RUNNER_DIR}"
+        fi
+        echo "==> Registering ${RUNNER_NAME} on ${REPO} (labels ${RUNNER_LABELS})"
+        RUNNER_TOKEN="$(gh api -X POST "repos/${REPO}/actions/runners/registration-token" --jq '.token')"
+        export RUNNER_TOKEN
+        # FORCE_RECONFIGURE=0: register once; a restart reuses .runner instead of the expired token in the env.
+        docker run -d \
+            --name "${CONTAINER}" \
+            --hostname "${CONTAINER}" \
+            --restart unless-stopped \
+            -e GITHUB_REPO="${REPO}" \
+            -e RUNNER_NAME="${RUNNER_NAME}" \
+            -e RUNNER_LABELS="${RUNNER_LABELS}" \
+            -e RUNNER_TOKEN \
+            -e FORCE_RECONFIGURE=0 \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            -v "${NAME}_runner_work:/home/runner/_work" \
+            -v "${NAME}_runner_playwright:/home/runner/.cache/ms-playwright" \
+            "${IMAGE}" >/dev/null
+        unset RUNNER_TOKEN
+        echo "✅ ${CONTAINER} started. Check: gh-repo-runner ${REPO} status"
+        ;;
+    status)
+        echo "=== Local container ==="
+        docker ps -a --filter "name=^${CONTAINER}$" --format "table {{.Names}}\t{{.Status}}\t{{.Image}}"
+        echo
+        echo "=== Runners registered on ${REPO} ==="
+        gh api "repos/${REPO}/actions/runners" \
+            --jq '.runners[] | "\(.id)\t\(.name)\t\(.status)\tbusy=\(.busy)\t\(.os)\tlabels=\([.labels[].name] | join(","))"'
+        echo
+        echo "=== CI_RUNNER variable ==="
+        gh variable get CI_RUNNER --repo "${REPO}" 2>/dev/null || echo "(not set: workflows use their self-hosted default)"
+        ;;
+    logs)
+        docker logs -f "${CONTAINER}"
+        ;;
+    stop)
+        if [ -n "$(docker ps -q -f "name=^${CONTAINER}$")" ]; then
+            TOKEN="$(gh api -X POST "repos/${REPO}/actions/runners/remove-token" --jq '.token' || true)"
+            if [ -n "${TOKEN}" ]; then
+                docker exec "${CONTAINER}" ./config.sh remove --token "${TOKEN}" >/dev/null || true
+            fi
+        fi
+        docker rm -f "${CONTAINER}" >/dev/null 2>&1 || true
+        echo "✅ ${CONTAINER} removed (volumes ${NAME}_runner_work / ${NAME}_runner_playwright kept)."
+        ;;
+    use-hosted)
+        gh variable set CI_RUNNER --repo "${REPO}" --body "${HOSTED}"
+        echo "✅ CI_RUNNER=${HOSTED}: ${REPO} CI uses GitHub-hosted runners (billed minutes)."
+        ;;
+    use-self-hosted)
+        gh variable delete CI_RUNNER --repo "${REPO}" 2>/dev/null || true
+        echo "✅ CI_RUNNER cleared: ${REPO} CI uses its self-hosted default."
+        ;;
+    *)
+        usage >&2
+        exit 2
+        ;;
+esac
