@@ -149,6 +149,10 @@ is_our_repo_path() {
 
 link() {  # src dest
   local src="$1" dest="$2"
+  if [[ ! -e "$src" ]]; then
+    echo "skip (not in $REPO yet, e.g. a release not merged to main): $src" >&2
+    return
+  fi
   if [[ -L "$dest" ]]; then
     local raw_target resolved_raw resolved
     raw_target="$(readlink "$dest" || true)"
