@@ -154,6 +154,18 @@ ratchet status           # at most 10 lines
 
 A pass is valid only for one artifact, one gate and one input file, so changing the gate makes every older pass stale. A crashed check is never stored. `gate` fails closed. Without `.ratchet.json` every command exits 0 and prints nothing. A check must depend only on the artifact, its input file and the gate files, and the project path must not contain spaces. `.ratchet.json` is part of every gate: treat an edit to it like an edit to a gate file. `gate` and `verdict` find the project from the artifact's folder; a door should run them with the project root as the working folder. A project's `.ratchet.json` must be the only one at or above its artifacts, and an artifact must not be a symlink out of the project; `gate` denies both. Tests: `python3 -m pytest tests/test_ratchet.py -q`.
 
+## Self-hosted CI runners (`gh-repo-runner`)
+
+One Linux runner container per private repo on the Mac's OrbStack Docker host, so CI stops burning billed Actions minutes. Refuses public repos. The registration token goes from `gh` into the container without being printed.
+
+```bash
+gh-repo-runner montionugera/<repo> start|status|logs|stop
+gh-repo-runner montionugera/<repo> use-hosted        # fallback: CI_RUNNER='["ubuntu-24.04"]' (billed)
+gh-repo-runner montionugera/<repo> use-self-hosted
+```
+
+Which jobs may run self-hosted, the minimum branch protection on prod repos, and the `--admin` budget fallback: [`docs/ci-runners-and-branch-protection.md`](docs/ci-runners-and-branch-protection.md). Tests: `python3 -m unittest tests.test_gh_repo_runner -v`.
+
 ## Plugin Bridge & Antigravity (agy) Context Budget (`ps-plugin-bridge`)
 
 Bridge Claude plugins (e.g. `superpowers`, `frontend-design`) directly into Google Antigravity CLI (`~/.gemini/config/plugins`):

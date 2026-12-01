@@ -36,6 +36,7 @@ MANAGED_BINS = (
     "ps-plugin-bridge",
     "sync-agent-rules",
     "ratchet",
+    "gh-repo-runner",
 )
 
 
