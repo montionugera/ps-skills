@@ -135,3 +135,43 @@ def test_mermaid_validator_unavailable_is_not_silent(home, tmp_path, monkeypatch
     proc = run_cli(home, md, stub_mmdc(tmp_path, "Could not find Chrome (ver. 1)"))
     assert proc.returncode == 1
     assert "UNVERIFIED" in proc.stderr
+
+
+def test_hook_renders_refined_backlog_spec_and_plan(home):
+    for rel in (
+        ".claude/refined_backlog/F-999/spec.md",
+        ".claude/refined_backlog/F-999-sample-slug/plan.md",
+    ):
+        md = home / rel
+        md.parent.mkdir(parents=True, exist_ok=True)
+        md.write_text("# Feature\n\nBody.\n")
+        proc = run_hook(home, md)
+        assert (proc.returncode, proc.stderr) == (0, "")
+        assert md.with_suffix(".html").exists()
+
+
+def test_hook_skips_refined_backlog_non_spec_and_archive(home):
+    for rel in (
+        ".claude/refined_backlog/F-999/notes.md",
+        ".claude/refined_backlog/_archive/F-001/spec.md",
+        ".claude/refined_backlog/spec.md",
+    ):
+        md = home / rel
+        md.parent.mkdir(parents=True, exist_ok=True)
+        md.write_text("# Skip me\n")
+        proc = run_hook(home, md)
+        assert (proc.returncode, proc.stderr) == (0, "")
+        assert not md.with_suffix(".html").exists()
+
+
+def test_hook_still_renders_docs_superpowers_and_research(home):
+    for rel in (
+        "docs/superpowers/specs/sample.md",
+        "research/sample.md",
+    ):
+        md = home / rel
+        md.parent.mkdir(parents=True, exist_ok=True)
+        md.write_text("# Keep rendering\n")
+        proc = run_hook(home, md)
+        assert (proc.returncode, proc.stderr) == (0, "")
+        assert md.with_suffix(".html").exists()

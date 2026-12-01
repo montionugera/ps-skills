@@ -5,7 +5,8 @@
 # Two invocation modes:
 #   1. PostToolUse hook: reads tool payload JSON from stdin, extracts
 #      tool_input.file_path, only proceeds for .md files under the
-#      whitelisted spec/research/docs paths.
+#      whitelisted spec/research/docs paths (including
+#      .claude/refined_backlog/<F-NNN>/{spec,plan}.md).
 #   2. CLI / slash skill: pass the markdown path as $1, no stdin.
 #
 # Exit silently (0) when the input isn't something we want to render,
@@ -69,16 +70,17 @@ fi
 
 # Path whitelist — only the auto-fire HOOK is restricted; an explicit CLI path always renders.
 if [[ "$explicit" == "0" ]]; then
-case "$file_path" in
-  */docs/superpowers/specs/*) ;;
-  */docs/superpowers/plans/*) ;;
-  */docs/superpowers/decisions/*) ;;
-  */docs/superpowers/brainstorms/*) ;;
-  */docs/superpowers/runbooks/*) ;;
-  */docs/superpowers/research/*) ;;
-  */research/*) ;;
-  *) exit 0 ;;
-esac
+  _refined_backlog_re='(^|/)\.claude/refined_backlog/[^/]+/(spec|plan)\.md$'
+  case "$file_path" in
+    */docs/superpowers/specs/*) ;;
+    */docs/superpowers/plans/*) ;;
+    */docs/superpowers/decisions/*) ;;
+    */docs/superpowers/brainstorms/*) ;;
+    */docs/superpowers/runbooks/*) ;;
+    */docs/superpowers/research/*) ;;
+    */research/*) ;;
+    *) [[ "$file_path" =~ $_refined_backlog_re ]] || exit 0 ;;
+  esac
 fi
 
 # Filename blacklist — don't render index / config / memory files even if
