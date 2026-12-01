@@ -78,6 +78,22 @@ def min_work_delta(is_agy):
     return env_int("CLAUDE_AUTO_HANDOFF_MIN_DELTA", DEFAULT_MIN_WORK_DELTA)
 
 
+def midturn_levels(is_agy=False):
+    """Sorted list of mid-turn token warning levels (shared by midturn and stop hooks)."""
+    env_key = (
+        "AGY_AUTO_HANDOFF_MIDTURN_LEVELS"
+        if is_agy and "AGY_AUTO_HANDOFF_MIDTURN_LEVELS" in os.environ
+        else "CLAUDE_AUTO_HANDOFF_MIDTURN_LEVELS"
+    )
+    try:
+        vals = sorted(int(x) for x in os.environ[env_key].split(",") if x.strip())
+        if vals:
+            return vals
+    except (KeyError, ValueError):
+        pass
+    return [300000, 380000, 460000, 520000] if is_agy else [320000, 400000, 480000, 560000]
+
+
 # Background work is found in the raw transcript text: a launch line names the task
 # id, and a task-notification names it again when the task ends, whatever its status.
 LAUNCHED = re.compile(
@@ -87,9 +103,17 @@ LAUNCHED = re.compile(
     r"|Tool is running as a background task with task id: ([\w/-]+)"
     r'|(?:\\?"taskId\\?"\s*:\s*\\?"(node:delegated-task:[^"\\]+)\\?".*?\\?"status\\?"\s*:\s*\\?"running\\?")'
 )
+# AGY invoke_subagent returns a JSON block containing the child conversationId; its
+# completion message arrives later with `sender=<conversationId> priority=`.
+SUBAGENT_LAUNCHED = re.compile(
+    r'Created the following subagent:(?:\\n|\s)*\{[^}]{0,400}?\\?"conversationId\\?"\s*:\s*\\?"([0-9a-fA-F-]{8,})\\?"'
+)
+AGY_SUBAGENT_RESUMED = re.compile(r'Message sent to \\?"([0-9a-fA-F-]{8,})\\?"')
 FINISHED = re.compile(
     r"<task-id>([\w-]+)</task-id>"
-    r'|Task id \\?"([\w/-]+)\\?" finished with result:'
+    r'|Task id \\?"([\w/-]+)\\?" (?:finished|was canceled|was cancelled) with result:'
+    r'|Task \\?"([\w/-]+)\\?" (?:cancelled|canceled)\.'
+    r'|cannot kill task \\?"([\w/-]+)\\?": task is not running'
     r"|sender=([\w/-]+)\s+priority="
     r"|Successfully killed task ([\w/-]+)"
     r"|Task ([\w/-]+) is not running"
@@ -183,20 +207,89 @@ def is_compaction_reset_line(line, entry=None):
     return False
 
 
-def scan_transcript(transcript):
-    """Scan a JSONL transcript in a single pass.
+def _is_truthy_flag(val):
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, str):
+        return val.strip('"\' \t\r\n').lower() in ("true", "1", "yes")
+    return False
+
+
+def _normalize_cmd(raw):
+    """Unwrap JSON-encoded CommandLine strings and collapse whitespace for exact daemon matching."""
+    if not isinstance(raw, str):
+        return ""
+    s = raw.strip()
+    if len(s) >= 2 and s[0] == '"' and s[-1] == '"':
+        try:
+            unwrapped = json.loads(s)
+            if isinstance(unwrapped, str):
+                s = unwrapped.strip()
+        except Exception:
+            s = s[1:-1].strip()
+    return " ".join(s.split())
+
+
+def _extract_task_desc(entry, line):
+    """Extract normalized Task Description from a background-task GENERIC step."""
+    text = ""
+    if isinstance(entry, dict) and isinstance(entry.get("content"), str):
+        text = entry["content"]
+    else:
+        text = line
+    marker = "Task Description:"
+    idx = text.find(marker)
+    if idx < 0:
+        return ""
+    tail = text[idx + len(marker):]
+    end = tail.find("Task logs are available at:")
+    if end >= 0:
+        tail = tail[:end]
+    return " ".join(tail.split())
+
+
+def _is_scheduled_task_line(line):
+    return "Task Description: Timer:" in line or "Task Description: Cron:" in line
+
+
+def _matches_daemon_command(desc_norm, daemon_cmds):
+    """Match normalized Task Description against recorded IsDaemon=true CommandLines without
+    colliding on shared worktree `cd ...` prefixes."""
+    if not desc_norm or not daemon_cmds:
+        return False
+    for dc in daemon_cmds:
+        if not dc:
+            continue
+        if desc_norm == dc:
+            return True
+        # Only allow prefix match when the Task Description itself was truncated (long string)
+        # and the entire truncated description matches the daemon command verbatim.
+        if len(desc_norm) >= 120 and dc.startswith(desc_norm):
+            return True
+        if len(dc) >= 120 and desc_norm.startswith(dc):
+            return True
+    return False
+
+
+def scan_transcript_detailed(transcript):
+    """Scan a JSONL transcript in a single pass, separating finite background tasks from daemons.
 
     Returns:
-        (usage, running_set, last_text, banner, first_ctx, usage_count, is_handoff_boot)
+        (usage, running_set, last_text, banner, first_ctx, usage_count, is_handoff_boot, daemon_set)
     """
     usage, last_text, banner = None, "", False
     state = {}
+    daemon_state = {}
     first_ctx = 0
     usage_count = 0
     is_handoff_boot = False
+    # Track IsDaemon=true run_command calls from the most recent PLANNER_RESPONSE so their
+    # background task ids are classified as long-running daemons rather than finite work.
+    recent_daemon_prefixes = set()
+    recent_all_run_cmds_daemon = False
 
     if not transcript or not os.path.isfile(transcript):
-        return None, set(), last_text, banner, 0, 0, False
+        return None, set(), last_text, banner, 0, 0, False, set()
 
     try:
         with open(transcript, "r", encoding="utf-8", errors="replace") as f:
@@ -213,6 +306,9 @@ def scan_transcript(transcript):
                 if is_compaction_reset_line(line, entry=entry):
                     usage, last_text, banner = None, "", False
                     state.clear()
+                    daemon_state.clear()
+                    recent_daemon_prefixes.clear()
+                    recent_all_run_cmds_daemon = False
                     first_ctx = 0
                     usage_count = 0
                     is_handoff_boot = False
@@ -223,11 +319,39 @@ def scan_transcript(transcript):
 
                 banner = banner or bool(HANDOFF_BANNER.search(line))
 
+                is_daemon_task_line = False
+                if (
+                    not _is_scheduled_task_line(line)
+                    and "Tool is running as a background task with task id:" in line
+                    and (recent_all_run_cmds_daemon or recent_daemon_prefixes)
+                ):
+                    if recent_all_run_cmds_daemon:
+                        is_daemon_task_line = True
+                    else:
+                        desc_norm = _extract_task_desc(entry, line)
+                        if _matches_daemon_command(desc_norm, recent_daemon_prefixes):
+                            is_daemon_task_line = True
+
                 events = []
-                if "Task Description: Timer:" not in line:
-                    events += [(m.start(), next(filter(None, m.groups())), True) for m in LAUNCHED.finditer(line)]
+                if not _is_scheduled_task_line(line):
+                    for m in LAUNCHED.finditer(line):
+                        tid = next(filter(None, m.groups()))
+                        if is_daemon_task_line and m.group(4):
+                            daemon_state[tid] = True
+                        else:
+                            events.append((m.start(), tid, True))
+                    for m in SUBAGENT_LAUNCHED.finditer(line):
+                        events.append((m.start(), m.group(1), True))
                 events += [(m.start(), m.group(1), True) for m in RESUMED.finditer(line)]
-                events += [(m.start(), next(filter(None, m.groups())), False) for m in FINISHED.finditer(line)]
+                for m in AGY_SUBAGENT_RESUMED.finditer(line):
+                    cid = m.group(1)
+                    if cid in state:
+                        events.append((m.start(), cid, True))
+                for m in FINISHED.finditer(line):
+                    tid = next(filter(None, m.groups()))
+                    if tid in daemon_state:
+                        daemon_state[tid] = False
+                    events.append((m.start(), tid, False))
                 for _, task_id, running in sorted(events):
                     state[task_id] = running
 
@@ -251,6 +375,40 @@ def scan_transcript(transcript):
                                 first_ctx = ctx
                             usage_count += 1
                 elif entry_type == "PLANNER_RESPONSE":
+                    tcs = entry.get("tool_calls") or []
+                    run_cmds = [tc for tc in tcs if isinstance(tc, dict) and tc.get("name") == "run_command"]
+                    if run_cmds:
+                        daemon_cmds = [
+                            tc for tc in run_cmds
+                            if _is_truthy_flag((tc.get("args") or {}).get("IsDaemon"))
+                        ]
+                        recent_all_run_cmds_daemon = len(daemon_cmds) == len(run_cmds)
+                        recent_daemon_prefixes = {
+                            _normalize_cmd((tc.get("args") or {}).get("CommandLine", ""))
+                            for tc in daemon_cmds
+                        } - {""}
+                    else:
+                        recent_all_run_cmds_daemon = False
+                        recent_daemon_prefixes.clear()
+                    # Clear killed subagents when manage_subagents kill/kill_all is called.
+                    for tc in tcs:
+                        if isinstance(tc, dict) and tc.get("name") == "manage_subagents":
+                            args = tc.get("args") or {}
+                            act = str(args.get("Action") or "").strip('"').lower()
+                            if act == "kill_all":
+                                for tid in list(state):
+                                    if "/" not in tid and re.fullmatch(r"[0-9a-fA-F-]{8,}", tid):
+                                        state[tid] = False
+                            elif act == "kill":
+                                cids = args.get("ConversationIds") or []
+                                if isinstance(cids, str):
+                                    try:
+                                        cids = json.loads(cids)
+                                    except Exception:
+                                        cids = []
+                                for cid in cids if isinstance(cids, list) else []:
+                                    if isinstance(cid, str) and cid in state:
+                                        state[cid] = False
                     if entry.get("input_tokens") is not None or entry.get("cache_read_tokens") is not None:
                         usage = entry
                         if isinstance(entry.get("content"), str):
@@ -261,9 +419,20 @@ def scan_transcript(transcript):
                                 first_ctx = ctx
                             usage_count += 1
     except OSError:
-        return None, set(), "", False, 0, 0, False
+        return None, set(), "", False, 0, 0, False, set()
 
     running_set = {i for i, running in state.items() if running}
+    daemon_set = {i for i, running in daemon_state.items() if running}
+    return usage, running_set, last_text, banner, first_ctx, usage_count, is_handoff_boot, daemon_set
+
+
+def scan_transcript(transcript):
+    """Scan a JSONL transcript in a single pass.
+
+    Returns:
+        (usage, running_set, last_text, banner, first_ctx, usage_count, is_handoff_boot)
+    """
+    usage, running_set, last_text, banner, first_ctx, usage_count, is_handoff_boot, _ = scan_transcript_detailed(transcript)
     return usage, running_set, last_text, banner, first_ctx, usage_count, is_handoff_boot
 
 
@@ -703,4 +872,59 @@ def resolve_agy_transcript_and_bytes(data, conversation_id, allow_db_fallback=Tr
                 best_bytes = db_bytes
 
     return best_transcript, best_bytes
+
+
+def _chatlog_path(session_id, state_dir=None):
+    base = Path(
+        os.environ.get("AGY_HOOK_CHATLOG_DIR")
+        or state_dir
+        or os.environ.get("CLAUDE_AUTO_HANDOFF_STATE_DIR")
+        or "/tmp"
+    )
+    safe_id = "".join(c for c in str(session_id or "unknown") if c.isalnum() or c in "-_") or "unknown"
+    return base / f"agy-hook-chatlog-{safe_id}.jsonl"
+
+
+def append_agy_chatlog(session_id, hook, detail, state_dir=None):
+    """Queue a one-line user-visible hook fire event for the next AGY PreInvocation. Never raises."""
+    try:
+        path = _chatlog_path(session_id, state_dir=state_dir)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        rec = {"ts": time.strftime("%H:%M:%S"), "hook": str(hook), "detail": str(detail)}
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+
+
+def drain_agy_chatlog(session_id, state_dir=None, limit=20):
+    """Atomically claim and return queued chatlog events for `session_id`, deleting the queue file."""
+    path = _chatlog_path(session_id, state_dir=state_dir)
+    if not path.exists():
+        return []
+    claimed = path.with_name(f"{path.name}.drain.{os.getpid()}.{time.time_ns()}")
+    try:
+        path.rename(claimed)
+    except OSError:
+        return []
+    records = []
+    try:
+        for line in claimed.read_text(encoding="utf-8", errors="replace").splitlines():
+            if not line.strip():
+                continue
+            try:
+                rec = json.loads(line)
+                if isinstance(rec, dict) and rec.get("hook") and rec.get("detail"):
+                    records.append(rec)
+            except Exception:
+                continue
+    except OSError:
+        pass
+    finally:
+        try:
+            claimed.unlink(missing_ok=True)
+        except OSError:
+            pass
+    return records[:limit]
+
 

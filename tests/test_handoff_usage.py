@@ -321,6 +321,137 @@ class ClaudeLowQuotaTest(unittest.TestCase):
             )
             self.assertEqual(hu.transcript_last_model(str(t), is_agy=True), "gemini-4-carbon-medium")
 
+    def test_scan_transcript_detailed_separates_is_daemon_from_finite_and_subagents(self):
+        import json, tempfile
+        with tempfile.TemporaryDirectory() as d:
+            t = Path(d) / "transcript.jsonl"
+            lines = [
+                # Launch 2 IsDaemon=true dev servers
+                json.dumps({
+                    "step_index": 10, "source": "MODEL", "type": "PLANNER_RESPONSE",
+                    "input_tokens": 2000, "cache_read_tokens": 50000,
+                    "tool_calls": [{
+                        "name": "run_command",
+                        "args": {"CommandLine": "\"cd /app/web && exec node build/index.js\"", "IsDaemon": "true"},
+                    }],
+                }),
+                json.dumps({
+                    "step_index": 11, "source": "MODEL", "type": "GENERIC", "status": "RUNNING",
+                    "content": (
+                        "Tool is running as a background task with task id: conv-1/task-11\n"
+                        "Task Description: cd /app/web && exec node build/index.js\n"
+                        "Task logs are available at: file:///tmp/task-11.log"
+                    ),
+                }),
+                # Launch 1 finite background command + 1 daemon in parallel
+                json.dumps({
+                    "step_index": 12, "source": "MODEL", "type": "PLANNER_RESPONSE",
+                    "input_tokens": 2000, "cache_read_tokens": 60000,
+                    "tool_calls": [
+                        {"name": "run_command", "args": {"CommandLine": "\"cd /app/api && exec /tmp/api\"", "IsDaemon": True}},
+                        {"name": "run_command", "args": {"CommandLine": "\"pytest -q\"", "IsDaemon": False}},
+                    ],
+                }),
+                json.dumps({
+                    "step_index": 13, "source": "MODEL", "type": "GENERIC", "status": "RUNNING",
+                    "content": (
+                        "Tool is running as a background task with task id: conv-1/task-13\n"
+                        "Task Description: cd /app/api && exec /tmp/api\n"
+                        "Task logs are available at: file:///tmp/task-13.log"
+                    ),
+                }),
+                json.dumps({
+                    "step_index": 14, "source": "MODEL", "type": "GENERIC", "status": "RUNNING",
+                    "content": (
+                        "Tool is running as a background task with task id: conv-1/task-14\n"
+                        "Task Description: pytest -q\n"
+                        "Task logs are available at: file:///tmp/task-14.log"
+                    ),
+                }),
+                # Launch 1 invoke_subagent
+                json.dumps({
+                    "step_index": 15, "source": "MODEL", "type": "GENERIC", "status": "DONE",
+                    "content": 'Created the following subagent:\n{\n  "conversationId": "cbd6e592-cb43-42af-93c1-10938ecf6a6c"\n}',
+                }),
+            ]
+            t.write_text("\n".join(lines) + "\n")
+            _, running, _, _, _, _, _, daemons = hu.scan_transcript_detailed(str(t))
+            self.assertEqual(daemons, {"conv-1/task-11", "conv-1/task-13"})
+            self.assertEqual(running, {"conv-1/task-14", "cbd6e592-cb43-42af-93c1-10938ecf6a6c"})
+
+            # Finish finite command and subagent; daemons remain, finite set becomes empty
+            lines.extend([
+                json.dumps({
+                    "step_index": 16, "source": "SYSTEM", "type": "SYSTEM_MESSAGE",
+                    "content": 'Task id "conv-1/task-14" finished with result: ok',
+                }),
+                json.dumps({
+                    "step_index": 17, "source": "SYSTEM", "type": "SYSTEM_MESSAGE",
+                    "content": "[Message] sender=cbd6e592-cb43-42af-93c1-10938ecf6a6c priority=MESSAGE_PRIORITY_HIGH content=DONE",
+                }),
+            ])
+            t.write_text("\n".join(lines) + "\n")
+            _, running2, _, _, _, _, _, daemons2 = hu.scan_transcript_detailed(str(t))
+            self.assertEqual(daemons2, {"conv-1/task-11", "conv-1/task-13"})
+            self.assertEqual(running2, set())
+
+    def test_parallel_same_worktree_daemon_and_finite_do_not_collide_plus_cancel_cron_resume(self):
+        import json, tempfile
+        with tempfile.TemporaryDirectory() as d:
+            t = Path(d) / "transcript.jsonl"
+            ws = '/Users/pasitnusso/workspace/joy-quest/.claude/worktrees/F-031-e-004-slice-1-practice-engine'
+            lines = [
+                # Parallel daemon + finite test in SAME long worktree path (>40 chars shared prefix)
+                json.dumps({
+                    "step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE",
+                    "tool_calls": [
+                        {"name": "run_command", "args": {"CommandLine": f'"cd \\"{ws}/web\\" && exec node build/index.js"', "IsDaemon": '"true"'}},
+                        {"name": "run_command", "args": {"CommandLine": f'"cd \\"{ws}/web\\" && pnpm test"', "IsDaemon": "false"}},
+                    ],
+                }),
+                json.dumps({
+                    "step_index": 2, "source": "MODEL", "type": "GENERIC", "status": "RUNNING",
+                    "content": f'Tool is running as a background task with task id: conv-x/task-1\nTask Description: cd "{ws}/web" && exec node build/index.js',
+                }),
+                json.dumps({
+                    "step_index": 3, "source": "MODEL", "type": "GENERIC", "status": "RUNNING",
+                    "content": f'Tool is running as a background task with task id: conv-x/task-2\nTask Description: cd "{ws}/web" && pnpm test',
+                }),
+                # Cron task must be ignored (like Timer)
+                json.dumps({
+                    "step_index": 4, "source": "MODEL", "type": "GENERIC", "status": "RUNNING",
+                    "content": "Tool is running as a background task with task id: conv-x/task-cron\nTask Description: Cron: */5 * * * *, Prompt: Check",
+                }),
+                # Subagent launched, reports once, then resumed via send_message
+                json.dumps({
+                    "step_index": 5, "source": "MODEL", "type": "GENERIC", "status": "DONE",
+                    "content": 'Created the following subagent:\n{\n  "role": "builder",\n  "conversationId": "11111111-2222-3333-4444-555555555555"\n}',
+                }),
+                json.dumps({
+                    "step_index": 6, "source": "SYSTEM", "type": "SYSTEM_MESSAGE",
+                    "content": "[Message] sender=11111111-2222-3333-4444-555555555555 priority=MESSAGE_PRIORITY_HIGH content=partial",
+                }),
+                json.dumps({
+                    "step_index": 7, "source": "MODEL", "type": "GENERIC", "status": "DONE",
+                    "content": 'Message sent to "11111111-2222-3333-4444-555555555555".',
+                }),
+            ]
+            t.write_text("\n".join(lines) + "\n")
+            _, running, _, _, _, _, _, daemons = hu.scan_transcript_detailed(str(t))
+            self.assertEqual(daemons, {"conv-x/task-1"})
+            self.assertEqual(running, {"conv-x/task-2", "11111111-2222-3333-4444-555555555555"})
+
+            # Cancel daemon & finite task using AGY cancel / not-running strings
+            lines.extend([
+                json.dumps({"step_index": 8, "type": "GENERIC", "content": 'Task "conv-x/task-1" cancelled.'}),
+                json.dumps({"step_index": 9, "type": "SYSTEM_MESSAGE", "content": 'Task id "conv-x/task-2" was canceled with result: killed'}),
+                json.dumps({"step_index": 10, "type": "SYSTEM_MESSAGE", "content": "[Message] sender=11111111-2222-3333-4444-555555555555 priority=MESSAGE_PRIORITY_HIGH content=final"}),
+            ])
+            t.write_text("\n".join(lines) + "\n")
+            _, running2, _, _, _, _, _, daemons2 = hu.scan_transcript_detailed(str(t))
+            self.assertEqual(daemons2, set())
+            self.assertEqual(running2, set())
+
 
 if __name__ == "__main__":
     unittest.main()

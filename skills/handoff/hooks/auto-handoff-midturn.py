@@ -45,6 +45,7 @@ from handoff_usage import (
     is_agy_payload,
     is_compaction_reset_line,
     is_delegated_subagent,
+    midturn_levels,
     min_work_delta,
     parse_transcript_usage_and_tasks,
     resolve_agy_transcript_and_bytes,
@@ -58,11 +59,7 @@ TAIL_BYTES = 2 << 20  # the newest usage record is always near the end
 
 
 def levels(is_agy=False):
-    env_key = "AGY_AUTO_HANDOFF_MIDTURN_LEVELS" if is_agy and "AGY_AUTO_HANDOFF_MIDTURN_LEVELS" in os.environ else "CLAUDE_AUTO_HANDOFF_MIDTURN_LEVELS"
-    try:
-        return sorted(int(x) for x in os.environ[env_key].split(","))
-    except (KeyError, ValueError):
-        return [300000, 380000, 460000, 520000] if is_agy else [320000, 400000, 480000, 560000]
+    return midturn_levels(is_agy=is_agy)
 
 
 def latest_context(transcript):

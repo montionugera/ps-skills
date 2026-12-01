@@ -1116,6 +1116,125 @@ class AutoHandoffStopTest(unittest.TestCase):
         self.assertIn("--kind claude", c_res["reason"])
         self.assertIn("--model claude-opus-5-5", c_res["reason"])
 
+    def test_agy_daemons_do_not_deadlock_auto_handoff_once_subagents_finish(self):
+        conv_id = f"agy-daemon-{uuid.uuid4().hex}"
+        app_dir = Path(self.tmp.name) / "agy-app-daemon"
+        logs_dir = app_dir / "brain" / conv_id / ".system_generated" / "logs"
+        logs_dir.mkdir(parents=True)
+        t_path = logs_dir / "transcript.jsonl"
+        base_lines = [
+            json.dumps({
+                "step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE",
+                "input_tokens": 3000, "cache_read_tokens": 40_000,
+                "tool_calls": [{
+                    "name": "run_command",
+                    "args": {"CommandLine": "\"cd /app/web && exec node build/index.js\"", "IsDaemon": "true"},
+                }],
+            }),
+            json.dumps({
+                "step_index": 2, "source": "MODEL", "type": "GENERIC", "status": "RUNNING",
+                "content": (
+                    f"Tool is running as a background task with task id: {conv_id}/task-2\n"
+                    "Task Description: cd /app/web && exec node build/index.js"
+                ),
+            }),
+            json.dumps({
+                "step_index": 3, "source": "MODEL", "type": "GENERIC", "status": "DONE",
+                "content": 'Created the following subagent:\n{\n  "conversationId": "cbd6e592-cb43-42af-93c1-10938ecf6a6c"\n}',
+            }),
+            json.dumps({
+                "step_index": 4, "source": "MODEL", "type": "PLANNER_RESPONSE",
+                "input_tokens": 2500, "cache_read_tokens": 385_000,
+            }),
+        ]
+        t_path.write_text("\n".join(base_lines) + "\n")
+        payload = {
+            "conversationId": conv_id,
+            "terminationReason": "NO_TOOL_CALL",
+            "fullyIdle": False,  # daemon + subagent running
+            "workspacePaths": [str(self.repo)],
+        }
+        # While subagent is running: MUST wait silently ({}), never wake agent with drain-notice
+        out1 = self.run_hook_raw(
+            json.dumps(payload),
+            env={"AGY_APP_DATA_DIR": str(app_dir), "AGY_AUTO_HANDOFF_NOTICES": "1"},
+        )
+        self.assertEqual(out1.returncode, 0, out1.stderr)
+        self.assertEqual(json.loads(out1.stdout), {})
+        self.assertFalse((self.state_dir / f"agy-auto-handoff-{conv_id}.flag").exists())
+
+        # Once subagent reports back, ONLY the IsDaemon dev server remains (fullyIdle still False):
+        # auto-handoff MUST fire instead of deadlocking!
+        base_lines.append(json.dumps({
+            "step_index": 5, "source": "SYSTEM", "type": "SYSTEM_MESSAGE",
+            "content": "[Message] sender=cbd6e592-cb43-42af-93c1-10938ecf6a6c priority=MESSAGE_PRIORITY_HIGH content=DONE",
+        }))
+        base_lines.append(json.dumps({
+            "step_index": 6, "source": "MODEL", "type": "PLANNER_RESPONSE",
+            "input_tokens": 2100, "cache_read_tokens": 386_000,
+        }))
+        t_path.write_text("\n".join(base_lines) + "\n")
+        out2 = self.run_hook_raw(
+            json.dumps(payload),
+            env={"AGY_APP_DATA_DIR": str(app_dir)},
+        )
+        self.assertEqual(out2.returncode, 0, out2.stderr)
+        res2 = json.loads(out2.stdout)
+        self.assertEqual(res2.get("decision"), "continue")
+        self.assertIn("AUTO-HANDOFF:", res2.get("reason", ""))
+        self.assertIn("--running 0", res2.get("reason", ""))
+        self.assertTrue((self.state_dir / f"agy-auto-handoff-{conv_id}.flag").exists())
+
+    def test_agy_default_notices_off_does_not_strand_on_dirty_tree(self):
+        conv_id = f"agy-dirty-def-{uuid.uuid4().hex}"
+        app_dir = Path(self.tmp.name) / "agy-app-dirty-def"
+        logs_dir = app_dir / "brain" / conv_id / ".system_generated" / "logs"
+        logs_dir.mkdir(parents=True)
+        (logs_dir / "transcript.jsonl").write_text(
+            json.dumps({"type": "PLANNER_RESPONSE", "input_tokens": 50_000}) + "\n" +
+            json.dumps({"type": "PLANNER_RESPONSE", "input_tokens": 390_000}) + "\n"
+        )
+        (self.repo / "tracked.txt").write_text("wip\n")
+        payload = {
+            "conversationId": conv_id,
+            "terminationReason": "NO_TOOL_CALL",
+            "fullyIdle": True,
+            "workspacePaths": [str(self.repo)],
+        }
+        out = self.run_hook_raw(json.dumps(payload), env={"AGY_APP_DATA_DIR": str(app_dir)})
+        self.assertEqual(out.returncode, 0, out.stderr)
+        # Default AGY_AUTO_HANDOFF_NOTICES is OFF: silent wait, no toxic drain-notice
+        self.assertEqual(json.loads(out.stdout), {})
+        self.assertFalse((self.state_dir / f"agy-auto-handoff-{conv_id}.flag").exists())
+
+    def test_agy_stop_between_midturn_and_threshold_preserves_midturn_marker(self):
+        conv_id = f"agy-mid-keep-{uuid.uuid4().hex}"
+        app_dir = Path(self.tmp.name) / "agy-app-mid-keep"
+        logs_dir = app_dir / "brain" / conv_id / ".system_generated" / "logs"
+        logs_dir.mkdir(parents=True)
+        t_path = logs_dir / "transcript.jsonl"
+        midturn_marker = self.state_dir / f"agy-auto-handoff-{conv_id}.midturn"
+        midturn_marker.write_text("300000")
+
+        # Stop at 340k (above 300k midturn level, below 380k stop threshold): must NOT wipe .midturn!
+        t_path.write_text(json.dumps({"type": "PLANNER_RESPONSE", "input_tokens": 340_000}) + "\n")
+        payload = {
+            "conversationId": conv_id,
+            "terminationReason": "NO_TOOL_CALL",
+            "fullyIdle": True,
+            "workspacePaths": [str(self.repo)],
+        }
+        out = self.run_hook_raw(json.dumps(payload), env={"AGY_APP_DATA_DIR": str(app_dir)})
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(json.loads(out.stdout), {})
+        self.assertTrue(midturn_marker.exists(), ".midturn must survive stops between 300k and 380k")
+
+        # True compaction drops context to 40k (< 300k): MUST wipe .midturn!
+        t_path.write_text(json.dumps({"type": "PLANNER_RESPONSE", "input_tokens": 40_000}) + "\n")
+        out2 = self.run_hook_raw(json.dumps(payload), env={"AGY_APP_DATA_DIR": str(app_dir)})
+        self.assertEqual(out2.returncode, 0, out2.stderr)
+        self.assertFalse(midturn_marker.exists(), ".midturn must reset when context drops below 300k")
+
 
 if __name__ == "__main__":
     unittest.main()

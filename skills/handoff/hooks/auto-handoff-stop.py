@@ -23,7 +23,8 @@
 #       remind again after this much growth past the last fire (default 25000)
 #   CLAUDE_AUTO_HANDOFF_NOTICES=1 / AGY_AUTO_HANDOFF_NOTICES=1
 #       send the two intermediate messages (drain notice, retired reminder);
-#       in AGY defaults ON (!= "0"), in Claude defaults OFF (== "1", log only)
+#       defaults OFF (== "1", log only) in both Claude and AGY so drain-notice
+#       never strands a session mid-feature or wakes an agent waiting on tasks.
 #   CLAUDE_AUTO_HANDOFF_LOG
 #       decision log (default ~/.claude/logs/auto-handoff.log)
 #   CLAUDE_AUTO_HANDOFF_STATE_DIR
@@ -41,15 +42,17 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 from handoff_usage import (
     BYTES_PER_TOKEN,
+    append_agy_chatlog,
     compute_work_delta_blocked,
     dirty_tree,
     env_int,
     is_agy_payload,
     is_delegated_subagent,
+    midturn_levels,
     min_work_delta,
     resolve_agy_transcript_and_bytes,
     safe_point_blocked,
-    scan_transcript,
+    scan_transcript_detailed,
     stop_thresholds,
     transcript_last_model,
     usage_context,
@@ -167,9 +170,10 @@ def main():
             emit_noop(True)
             return
         threshold, hard_cap = stop_thresholds(is_agy=True)
-        notices = os.environ.get("AGY_AUTO_HANDOFF_NOTICES") != "0" and (
-            "AGY_AUTO_HANDOFF_NOTICES" in os.environ
-            or os.environ.get("CLAUDE_AUTO_HANDOFF_NOTICES") != "0"
+        notices = (
+            os.environ.get("AGY_AUTO_HANDOFF_NOTICES") == "1"
+            if "AGY_AUTO_HANDOFF_NOTICES" in os.environ
+            else os.environ.get("CLAUDE_AUTO_HANDOFF_NOTICES") == "1"
         )
         raw_session_id = data.get("conversationId") or data.get("session_id") or "unknown"
         session_id = "".join(c for c in str(raw_session_id) if c.isalnum() or c in "-_") or "unknown"
@@ -185,7 +189,7 @@ def main():
         if is_delegated_subagent(data, transcript=transcript, session_id=session_id):
             emit_noop(True)
             return
-        usage, running, last_text, banner, first_ctx, usage_count, is_handoff_boot = scan_transcript(transcript)
+        usage, running, last_text, banner, first_ctx, usage_count, is_handoff_boot, daemons = scan_transcript_detailed(transcript)
         context = (usage_context(usage) if usage else 0) or (total_bytes // BYTES_PER_TOKEN)
         if context <= 0:
             emit_noop(True)
@@ -202,7 +206,7 @@ def main():
             return
         if is_delegated_subagent(data, transcript=transcript, session_id=session_id):
             return
-        usage, running, last_text, banner, first_ctx, usage_count, is_handoff_boot = scan_transcript(transcript)
+        usage, running, last_text, banner, first_ctx, usage_count, is_handoff_boot, daemons = scan_transcript_detailed(transcript)
         if not usage:
             return
         context = usage_context(usage)
@@ -227,13 +231,16 @@ def main():
         mark(guard, context)
         log(session_id, context, "claim-guard", "claimed a handoff that did not run", notices=notices)
         if notices:
+            if is_agy:
+                append_agy_chatlog(session_id, "auto-handoff", "claim-guard blocked premature handoff claim → resuming", STATE_DIR)
             emit_decision(is_agy, "AUTO-HANDOFF: No handoff ran. Correct it in one line and keep working.")
         else:
             emit_noop(is_agy)
         return
 
     if context < threshold:
-        for p in (
+        min_midturn = min(midturn_levels(is_agy=is_agy))
+        to_unlink = [
             *((flag, draining) if (notices or is_agy) else ()),
             drain,
             refire,
@@ -242,9 +249,16 @@ def main():
             STATE_DIR / f"{prefix}-{session_id}.refire",
             STATE_DIR / f"{prefix}-{session_id}.refire.dry",
             STATE_DIR / f"{prefix}-{session_id}.deltawait",
-            STATE_DIR / f"{prefix}-{session_id}.midturn",
-            STATE_DIR / f"{prefix}-{session_id}.midturn.dry",
-        ):
+            STATE_DIR / f"{prefix}-{session_id}.bgwait",
+        ]
+        # Only reset midturn markers on a genuine drop below the lowest midturn level
+        # (e.g. compaction); stops between 300k and 380k in AGY must not wipe .midturn.
+        if context < min_midturn:
+            to_unlink.extend((
+                STATE_DIR / f"{prefix}-{session_id}.midturn",
+                STATE_DIR / f"{prefix}-{session_id}.midturn.dry",
+            ))
+        for p in to_unlink:
             try:
                 p.unlink()
             except OSError:
@@ -258,6 +272,8 @@ def main():
             draining.unlink(missing_ok=True)
             log(session_id, context, "relay-done", "last agent reported", notices=notices)
             if notices:
+                if is_agy:
+                    append_agy_chatlog(session_id, "auto-handoff", "last background agent reported → relaying to new tab", STATE_DIR)
                 emit_decision(
                     is_agy,
                     "AUTO-HANDOFF: the last agent reported. Relay its result to the new tab "
@@ -278,6 +294,8 @@ def main():
         mark(refire, context)
         log(session_id, context, "retired-reminder", f"grew {context - last} since the last fire", notices=notices)
         if notices and draining.exists():
+            if is_agy:
+                append_agy_chatlog(session_id, "auto-handoff", f"retired-tab relay reminder ({len(pending)} running)", STATE_DIR)
             emit_decision(
                 is_agy,
                 f"AUTO-HANDOFF: this session already handed off but {len(pending)} background "
@@ -286,6 +304,8 @@ def main():
                 "section; after the last one reports, print 🟢 SAFE TO CLOSE THIS TAB and stop.",
             )
         elif notices:
+            if is_agy:
+                append_agy_chatlog(session_id, "auto-handoff", f"retired-tab reminder ({context // 1000}k tokens)", STATE_DIR)
             emit_decision(
                 is_agy,
                 f"AUTO-HANDOFF: this session already handed off and has since grown to {context} "
@@ -310,27 +330,51 @@ def main():
         emit_noop(is_agy)
         return
 
-    agy_not_idle = is_agy and (data.get("fullyIdle") is False)
+    # AGY sets fullyIdle=False whenever IsDaemon=true dev servers are running.
+    # When daemons are active, rely on transcript finite-task/subagent tracking (`pending`)
+    # instead of letting long-running dev servers permanently deadlock auto-handoff.
+    agy_not_idle = is_agy and (data.get("fullyIdle") is False) and not daemons
     dirty = dirty_tree(cwd)
     if (not budget_exceeded) and safe_point_blocked(context, hard_cap, pending, dirty, agy_not_idle):
         if drain.exists():
             emit_noop(is_agy)
             return
-        mark(drain, context)
         bg_count = len(pending) + (1 if agy_not_idle and not pending else 0)
         why = f"background={bg_count} dirty_tree={dirty}"
+        # In AGY, never wake an agent with decision="continue" while it is legitimately
+        # yielding to wait for running background tasks/subagents (causes wasted turns +
+        # premature feature-freeze deadlocks). Wait silently until background work finishes.
+        if is_agy and bg_count > 0:
+            bgwait = STATE_DIR / f"{prefix}-{session_id}.bgwait"
+            if not bgwait.exists():
+                mark(bgwait, context)
+                log(session_id, context, "drain-notice", why, notices=False)
+            emit_noop(True)
+            return
+        mark(drain, context)
         log(session_id, context, "drain-notice", why, notices=notices)
         if notices:
-            emit_decision(
-                is_agy,
-                f"AUTO-HANDOFF pending: context is {context} tokens (threshold {threshold}) but "
-                f"this is not a safe point yet ({why}). Do not start a new task and do not "
-                "launch new background agents or commands on your own. A newer owner instruction wins; "
-                "the handoff just waits until that work reports back. Finish the unit of work in "
-                "progress, let the running background work report back, commit, then end your turn; "
-                f"the handoff runs at the next clean stop, or regardless at {hard_cap} tokens. "
-                "If nothing is left to do right now, reply in one line and stop.",
-            )
+            if is_agy:
+                append_agy_chatlog(session_id, "auto-handoff", f"pending ({context // 1000}k tokens, {why})", STATE_DIR)
+                emit_decision(
+                    True,
+                    f"AUTO-HANDOFF pending: context is {context} tokens (threshold {threshold}) but "
+                    f"uncommitted tracked changes ({why}) are holding back auto-handoff. "
+                    "Continue finishing the current unit of work and commit or stash your changes "
+                    f"before ending your turn so auto-handoff can run cleanly (hard cap {hard_cap} tokens). "
+                    "Do not stop mid-feature waiting for a handoff while the tree is still dirty.",
+                )
+            else:
+                emit_decision(
+                    False,
+                    f"AUTO-HANDOFF pending: context is {context} tokens (threshold {threshold}) but "
+                    f"this is not a safe point yet ({why}). Do not start a new task and do not "
+                    "launch new background agents or commands on your own. A newer owner instruction wins; "
+                    "the handoff just waits until that work reports back. Finish the unit of work in "
+                    "progress, let the running background work report back, commit, then end your turn; "
+                    f"the handoff runs at the next clean stop, or regardless at {hard_cap} tokens. "
+                    "If nothing is left to do right now, reply in one line and stop.",
+                )
         else:
             emit_noop(is_agy)
         return
@@ -340,6 +384,7 @@ def main():
     if n_running:
         mark(draining, context)
     (STATE_DIR / f"{prefix}-{session_id}.deltawait").unlink(missing_ok=True)
+    (STATE_DIR / f"{prefix}-{session_id}.bgwait").unlink(missing_ok=True)
     handoff_why = "budget-exceeded" if budget_exceeded else ("hard-cap" if (context >= hard_cap or pending or agy_not_idle or dirty or delta_blocked) else "safe-point")
     log(session_id, context, "handoff", handoff_why, notices=notices)
     active_model = transcript_last_model(transcript, is_agy=is_agy)
@@ -351,6 +396,7 @@ def main():
     )
 
     if is_agy:
+        append_agy_chatlog(session_id, "auto-handoff", f"fired ({context // 1000}k tokens, {handoff_why}) → spawning new tab", STATE_DIR)
         model_guidance = (
             f"Keep --model {active_model} so the new tab inherits this session's model by default; only change --model if the user explicitly asked."
             if active_model
