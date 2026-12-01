@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # dispatch-thinker: Front-end for dispatch-worker with --capability deep-design-v1
-# Routes thinking / architecture tasks to Frontier Tier thinkers (Claude Opus 5.5 or Gemini 4 Argon).
-# Supports fallback priority claude:claude-opus-5-5,agy:gemini-4-argon (or --agent agy / --agent claude).
+# Routes thinking / architecture tasks to Frontier Tier thinkers (Claude Opus 5.5 or Gemini 4 Neon).
+# Supports fallback priority claude:claude-opus-5-5,agy:gemini-4-neon-high (or --agent agy / --agent claude).
 # Defaults reasoning effort to 'medium' (--effort overrides, or THINK_EFFORT env var).
 # Fails closed with exit code 12 if neither frontier thinker is available.
 
@@ -19,7 +19,7 @@ for arg in "$@"; do
 done
 
 if [[ $HAS_ROUTING -eq 0 ]]; then
-    exec "$WORKER" --capability deep-design-v1 --priority "claude:claude-opus-5-5,agy:gemini-4-argon-medium" "$@"
+    exec "$WORKER" --capability deep-design-v1 --priority "claude:claude-opus-5-5,agy:gemini-4-neon-high" "$@"
 else
     exec "$WORKER" --capability deep-design-v1 "$@"
 fi

@@ -1,6 +1,6 @@
 ---
 name: agy-worker
-description: "Use when a task is bulk mechanical work a brief fully specifies. Supports two modes: (1) native in-session AGY multi-agent orchestration (invoke_subagent with 80/20 Flash gemini-3.8-flash-high vs Argon gemini-4-argon tiering), and (2) external CLI dispatch via dispatch-worker --agent agy with quota guarding and verify gates."
+description: "Use when a task is bulk mechanical work a brief fully specifies. Supports two modes: (1) native in-session AGY multi-agent orchestration (invoke_subagent with fit-to-task model selection between fast and frontier tiers), and (2) external CLI dispatch via dispatch-worker --agent agy with quota guarding and verify gates."
 argument-hint: "[task prompt] [--agent agy] [--escalate] [--cwd <dir>] [--verify-cmd <cmd>] [--acceptance-file <file>] [--timeout <seconds>]"
 ---
 
@@ -9,14 +9,14 @@ argument-hint: "[task prompt] [--agent agy] [--escalate] [--cwd <dir>] [--verify
 ## Overview
 
 Offloads coding, refactoring, and test execution tasks using a **Two-Mode Architecture**:
-1. **Mode 1: In-Session Native AGY (`invoke_subagent`)**: When running inside Google Antigravity (`agy`), leverage native multi-agent capabilities directly with the **80/20 Flash-First pipeline**. Never shell out to `dispatch-worker` from within an active AGY session.
+1. **Mode 1: In-Session Native AGY (`invoke_subagent`)**: When running inside Google Antigravity (`agy`), leverage native multi-agent capabilities directly with **fit-to-task model selection** (no fixed ratio). Never shell out to `dispatch-worker` from within an active AGY session.
 2. **Mode 2: External Cross-Harness CLI (`dispatch-worker --agent agy`)**: When orchestrating from Claude Code, OpenCode, or headless shell scripts, dispatch to Google Antigravity CLI (`agy`) or Cursor CLI (`cursor-agent`) in headless mode with quota guarding and verify gates.
 
 **Codex is disabled (2026-10-03): never dispatch to it.** `--agent codex` and `dispatch-codex-worker` exit 2 with `codex is disabled`; a `--priority` chain entry naming codex is dropped with a one-line stderr notice and routing continues with the rest (a chain naming only codex exits 2).
 
 ---
 
-## Two-Mode & 80/20 Flash-First Architecture
+## Two-Mode & Fit-to-Task Architecture
 
 ### Mode 1: In-Session Native AGY Orchestration (`invoke_subagent`)
 
@@ -32,16 +32,17 @@ When executing inside Antigravity (`agy`), orchestrators MUST prioritize native 
   - Pair long-running `invoke_subagent` calls with `schedule(DurationSeconds=240, TimerCondition="<conversationId>", Prompt="Check subagent status")`.
   - When woken by the timer, inspect `manage_subagents(Action="list")`: only respawn/recover if `state == "errored"` (such as `502 Bad Gateway`) or `state == "idle"` without a final report; never kill a subagent whose `state == "running"`.
 
-#### The 80/20 Gemini 4 Model Tiering in AGY (`1.5.8+`):
-- **80% Fast Worker Tier (`Model: "flash"`, CLI default `gemini-4-hydrogen-high` / legacy `gemini-3.8-flash-high`)**:
+#### Fit-to-Task Gemini 4 Model Selection in AGY (`1.5.8+`):
+- **Fast Worker Tier (`Model: "flash"`, CLI default `gemini-4-hydrogen-high` / legacy `gemini-3.8-flash-high`) — for well-specified, bounded work:**
   - Codebase exploration & `graft` queries (`TypeName: "research"`, `Model: "flash"`, `Workspace: "inherit"`).
   - Diagram XML math & visual rendering (`drawio-skill` loops, `validate.py --score`, `render-spec`).
-  - Round 1 & Round 2 plan implementation (`TypeName: "self"`, `Model: "flash"`, `Workspace: "share"` or `"branch"`; or CLI `--model gemini-4-hydrogen-high` / `gemini-4-hydrogen-xhigh`).
+  - Straightforward/well-specified plan implementation (`TypeName: "self"`, `Model: "flash"`, `Workspace: "share"` or `"branch"`; or CLI `--model gemini-4-hydrogen-high` / `gemini-4-hydrogen-xhigh`).
   - Step 2 Test verification (`Verify`) and Step 4 simplification (`/simplify`, `README.md` sync, `graft build`).
-- **20% Frontier Tier (`Model: "inherit"`, `gemini-4-argon-{low,medium,high}` & `gemini-4-carbon-{low,medium,high}` & `gemini-pro-orchestrator`)**:
-  - Thin orchestrator thinking, brainstorming, spec writing, and plan drafting on the main thread (`gemini-4-argon-medium`, `gemini-4-carbon-high`, or `gemini-pro-orchestrator`).
-  - Step 3 Adversarial review (`code-reviewer`, `self-grill-audit`; content review uses `gemini-4-argon-low`).
-  - Round 3+ Escalation: If Round 2 fails review/verification, terminate the Flash subagent (`manage_subagents(Action: "kill")`) and escalate to a fresh `gemini-4-argon` / `gemini-4-carbon` subagent (`Model: "inherit"`). Also default to Argon/Carbon for `[complex]` or `[architectural]` tasks.
+- **Frontier Tier (`Model: "inherit"` or `"pro"`, `gemini-4-neon` / `gemini-4-carbon-{low,medium,high}` / `gemini-pro-orchestrator`) — for complex, ambiguous, or high-risk work:**
+  - Thin orchestrator thinking, brainstorming, spec writing, and plan drafting on the main thread.
+  - Complex, subtle, or architectural implementation tasks directly from Round 1 when a fast model would struggle.
+  - Step 3 Adversarial review (`code-reviewer`, `self-grill-audit`; content review uses `gemini-4-neon-low`).
+  - Escalation: If a fast subagent fails review/verification on Round 2, terminate it (`manage_subagents(Action: "kill")`) and escalate to a fresh frontier subagent (`Model: "inherit"` or `"pro"`).
 
 ### Mode 1b: T3 Code Native Cross-Provider Delegation (`t3-code:delegate_task`)
 
@@ -256,9 +257,9 @@ When running inside **T3 Code** (where the `t3-code` MCP server exposes `delegat
 
 ### Path A: In-Session Native AGY Orchestration (Preferred inside AGY)
 
-Inside AGY, never shell out to `dispatch-worker`. Use native tools with the 80/20 Flash-First pattern:
+Inside AGY, never shell out to `dispatch-worker`. Use native tools with fit-to-task model selection:
 
-1. **Round 1 Implementation (80% Flash Default)**:
+1. **Round 1 Implementation (Fit-to-Task — `flash` for bounded tasks, `inherit`/`pro` for complex/ambiguous tasks)**:
    ```json
    invoke_subagent(
      TypeName: "self",

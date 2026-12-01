@@ -755,5 +755,28 @@ class TestWaitDoesNotGiveUpAtRunTimeout(unittest.TestCase):
         self.assertIn("task job-e", out)
 
 
+class TestQuotaWithoutFiveHourWindow(VerifyTestBase):
+    """2026-11-20: the provider reports weekly windows only; that must not read as 'quota unknown'."""
+
+    def _check(self, windows):
+        f = self.tmp / "q.json"
+        f.write_text(json.dumps({"snapshot": {"windows": windows}}), encoding="utf-8")
+        return subprocess.run([sys.executable, str(SCRIPT_PATH), "--agent", "agy", "--state-file", str(f), "--check-quota"],
+                              capture_output=True, text=True, timeout=60)
+
+    def test_weekly_only_is_eligible(self):
+        res = self._check([{"kind": "weekly", "remaining_percent": 90.0}])
+        self.assertIn("OK:", res.stdout + res.stderr)
+        self.assertNotIn("Could not locate", res.stdout + res.stderr)
+
+    def test_weekly_only_but_low_still_refuses(self):
+        res = self._check([{"kind": "weekly", "remaining_percent": 1.0}])
+        self.assertNotIn("OK:", res.stdout + res.stderr)
+
+    def test_no_weekly_window_still_fails_closed(self):
+        res = self._check([{"kind": "five_hour", "remaining_percent": 90.0}])
+        self.assertIn("Could not locate", res.stdout + res.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
