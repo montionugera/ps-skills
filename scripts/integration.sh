@@ -79,9 +79,32 @@ slot_integration_real_datastore() {
   # Left as a manual step: tools/vault-engine/scripts/sync-harness.sh (about an
   # hour, fails on a busy machine); it is not in CI.
   # scripts/ci.sh is the single source of CI commands, so Gate 2 cannot drift from CI.
+  GATE_FULL_MODE=1
+  GATE_DOCS_ONLY=0
+  GATE_RUN_VAULT_ENGINE=1
+  GATE_RUN_PYTHON=1
+  GATE_RUN_REACT=1
+  GATE_REASON="fail-closed default"
+  if [ -f scripts/gate_scope.py ]; then
+    if scope_out="$(python3 scripts/gate_scope.py --shell)"; then
+      eval "$scope_out"
+    else
+      echo "⚠️  gate_scope.py failed — failing closed to full Gate 2 scope" >&2
+    fi
+  fi
+
+  if [ "$GATE_DOCS_ONLY" -eq 1 ]; then
+    python3 scripts/gate_scope.py --run-docs-fast-path
+    return 0
+  fi
+
   scripts/ci.sh all
   # Extras CI lacks:
-  (cd tools/vault-engine && go test -count=1 -race -timeout 40m ./...)
+  if [ "$GATE_RUN_VAULT_ENGINE" -eq 1 ]; then
+    (cd tools/vault-engine && go test -count=1 -race -timeout 40m ./...)
+  else
+    echo "⏭️  vault-engine race test skipped ($GATE_REASON)"
+  fi
 }
 
 # SLOT 2 - browser smoke: click every primary control, fail on any page error

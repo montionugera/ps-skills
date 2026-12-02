@@ -309,11 +309,9 @@ the workflow, so `ci.sh all` needs `pytest`, `pyyaml` and the engine's dev extra
 This repo's own release gates:
 
 - **Gate 1** ([`scripts/precheck.sh`](scripts/precheck.sh), run by `psrw ship`, a few seconds):
-  Python compile check of `engine/` and `tests/`, `go vet` and a `gofmt` check for
-  `tools/vault-engine`, and that tool's Go tests except `pkg/vaultsync`.
-- **Gate 2** ([`scripts/integration.sh`](scripts/integration.sh), run by `psrw promote`): everything
-  CI runs (`scripts/ci.sh all`, including `tools/vault-engine/test_e2e.sh`), plus
-  `go test -count=1 -race -timeout 40m ./...` in `tools/vault-engine`, which CI lacks.
+  fail-closed path scoping via [`scripts/gate_scope.py`](scripts/gate_scope.py) (docs/config-only fast path `<5s`; override with `PRECHECK_FULL=1` or `GATE_FULL=1`), Python compile check of `engine/`, `tests/`, and `scripts/`, and `tools/vault-engine` `go vet`/`gofmt`/unit tests when Go paths change. `psrw ship` skips the redundant post-merge Gate 1 when the merged `_release` tree SHA matches the verified feature tree SHA (override with `PSRW_ALWAYS_DOUBLE_GATE=1`).
+- **Gate 2** ([`scripts/integration.sh`](scripts/integration.sh), run by `psrw promote`): path-aware
+  `scripts/ci.sh all` using swap-aware parallel Python test execution ([`scripts/run_tests_parallel.py`](scripts/run_tests_parallel.py)), plus `go test -count=1 -race -timeout 40m ./...` in `tools/vault-engine` when Go paths change (or `GATE_FULL=1`).
 - **Manual, in neither gate:** `tools/vault-engine/scripts/sync-harness.sh run` (about an hour, and
   it fails on a busy machine). It is not in CI.
 
