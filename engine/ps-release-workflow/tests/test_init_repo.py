@@ -94,9 +94,47 @@ def test_scaffolds_valid_team_org_json(tmp_repo: Path):
     init_repo(tmp_repo)
     org_path = tmp_repo / ".claude" / "team-org.json"
     assert org_path.is_file()
+    org = json.loads(org_path.read_text())
+    assert org["unfilled"] is True
+    assert ".claude/team-org.json" in org["integrator"]["owns"]
+    validator = Path(__file__).resolve().parents[3] / "skills" / "wave-team" / "scripts" / "validate_org.py"
+
+    proc_strict = subprocess.run(
+        [sys.executable, str(validator), "validate", str(org_path)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_strict.returncode == 2
+    assert "unfilled" in proc_strict.stderr
+
+    proc_allow = subprocess.run(
+        [sys.executable, str(validator), "validate", "--allow-unfilled", str(org_path)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_allow.returncode == 0, proc_allow.stderr
+
+
+def test_scaffold_team_org_autodetects_top_level_dirs(tmp_repo: Path):
+    import subprocess, sys
+    (tmp_repo / "app").mkdir()
+    (tmp_repo / "app" / "main.py").write_text("print('hi')\n")
+    (tmp_repo / "pkg").mkdir()
+    (tmp_repo / "pkg" / "lib.py").write_text("x = 1\n")
+    (tmp_repo / "CLAUDE.md").write_text("# rules\n")
+    subprocess.run(["git", "add", "."], cwd=tmp_repo, check=True)
+    subprocess.run(["git", "commit", "-m", "add dirs"], cwd=tmp_repo, check=True, capture_output=True)
+
+    init_repo(tmp_repo)
+    org_path = tmp_repo / ".claude" / "team-org.json"
+    org = json.loads(org_path.read_text())
+    assert org["lanes"][0]["owns"] == ["app/**", "pkg/**"]
+
     validator = Path(__file__).resolve().parents[3] / "skills" / "wave-team" / "scripts" / "validate_org.py"
     proc = subprocess.run(
-        [sys.executable, str(validator), "validate", str(org_path)],
+        [sys.executable, str(validator), "validate", "--allow-unfilled", "--repo-root", str(tmp_repo), str(org_path)],
         capture_output=True,
         text=True,
         check=False,

@@ -15,7 +15,8 @@
       "id": "skills-lane",
       "role": "Skills & Hooks Specialist",
       "owns": [
-        "skills/**"
+        "skills/**",
+        "tests/test_wave_team_*.py"
       ],
       "forbidden": [
         "README.md",
@@ -24,7 +25,7 @@
         "engine/**",
         "bin/**"
       ],
-      "verify_cmd": "python3 -m pytest tests/test_wave_team_validate_org.py -q",
+      "verify_cmd": "python3 -m unittest tests/test_wave_team_validate_org.py -v",
       "model_tier": "standard"
     },
     {
@@ -40,7 +41,7 @@
         "skills/**",
         "bin/**"
       ],
-      "verify_cmd": "pytest engine/ps-release-workflow/tests -q -m 'not slow'",
+      "verify_cmd": "pytest engine/ps-release-workflow/tests/test_catalog.py engine/ps-release-workflow/tests/test_slug.py engine/ps-release-workflow/tests/test_repo.py engine/ps-release-workflow/tests/test_owner.py engine/ps-release-workflow/tests/test_readiness.py -q",
       "model_tier": "standard"
     },
     {
@@ -48,7 +49,28 @@
       "role": "CLI & Tests Specialist",
       "owns": [
         "bin/**",
-        "tests/**"
+        "tests/fixtures/**",
+        "tests/test_agent_*.py",
+        "tests/test_agy_*.py",
+        "tests/test_auto_handoff_*.py",
+        "tests/test_dispatch_*.py",
+        "tests/test_extract_*.py",
+        "tests/test_gh_*.py",
+        "tests/test_handoff_*.py",
+        "tests/test_herdr_*.py",
+        "tests/test_install.py",
+        "tests/test_jev_*.py",
+        "tests/test_mesh_*.py",
+        "tests/test_pandoc_*.py",
+        "tests/test_progress_*.py",
+        "tests/test_ps_*.py",
+        "tests/test_psrw_*.py",
+        "tests/test_ratchet.py",
+        "tests/test_render_*.py",
+        "tests/test_sdd_drive.py",
+        "tests/test_sync_*.py",
+        "tests/test_t3_*.py",
+        "tests/test_vault_*.py"
       ],
       "forbidden": [
         "README.md",
