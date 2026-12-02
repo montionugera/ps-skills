@@ -65,6 +65,49 @@ def _stamp_gate_templates(repo: Path) -> list[str]:
     return stamped
 
 
+def _scaffold_team_org(repo: Path) -> list[str]:
+    """Create a minimal valid .claude/team-org.json when no org config exists."""
+    target = repo / ".claude" / "team-org.json"
+    legacy = repo / "docs" / "studio" / "agent-org.json"
+    if target.exists() or target.is_symlink() or legacy.exists() or legacy.is_symlink():
+        return []
+    target.parent.mkdir(parents=True, exist_ok=True)
+    org = {
+        "version": 1,
+        "repo": repo.name or "repo",
+        "archetype": "multi-package",
+        "bypass_threshold": {"max_lines": 250, "max_files": 3},
+        "orchestrator": {"role": "chief_of_staff", "edits_code": False},
+        "lanes": [
+            {
+                "id": "domain-core",
+                "role": "Core Domain Specialist",
+                "owns": ["src/**"],
+                "forbidden": ["README.md", "CLAUDE.md", "scripts/**"],
+                "verify_cmd": "scripts/precheck.sh",
+                "model_tier": "standard",
+            }
+        ],
+        "integrator": {
+            "role": "Integrator",
+            "owns": ["README.md", "CLAUDE.md", "scripts/**"],
+            "build_cmd": "scripts/precheck.sh",
+        },
+        "falsifiers": [
+            {
+                "id": "code-falsifier",
+                "kind": "aios-review-chain",
+                "gate_cmd": "scripts/precheck.sh",
+                "model_tier": "pro",
+                "veto": True,
+            }
+        ],
+        "known_traps": [],
+    }
+    target.write_text(json.dumps(org, indent=2) + "\n")
+    return [".claude/team-org.json"]
+
+
 class AlreadyInitializedError(Exception):
     pass
 
@@ -100,6 +143,7 @@ def init_repo(repo: Path) -> None:
 
     # 4. Stamp gate-script templates (unfilled Gate 2 slots fail until filled or n/a)
     stamped = _stamp_gate_templates(repo)
+    stamped.extend(_scaffold_team_org(repo))
 
     # 5. Install routing convention to ~/.claude/CLAUDE.md (idempotent)
     home = Path(os.environ.get("HOME", str(Path.home())))
@@ -131,6 +175,8 @@ def main() -> int:
     print(f"✅ Initialized ps-release-workflow in {repo}")
     print("   Gate templates: scripts/precheck.sh (Gate 1), scripts/integration.sh (Gate 2).")
     print("   Fill each slot or mark it `# n/a: <reason>` — unfilled Gate 2 slots fail promote.")
+    print("   Wave team org: .claude/team-org.json — tailor lanes via `wave-team init` and run:")
+    print("   python3 ~/.claude/skills/wave-team/scripts/validate_org.py validate .claude/team-org.json")
     return 0
 
 

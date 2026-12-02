@@ -558,5 +558,17 @@
     "claimed_at": "2026-12-02T06:00:53.291752+00:00",
     "shipped_at": "2026-12-02T06:19:32.940961+00:00",
     "shipped_sha": "62837f88ed591a2f8014acdbc0ff53928a72852d"
+  },
+  {
+    "id": "F-045",
+    "title": "Default wave-team init in psrw init and ps-skills",
+    "from_idea": "I-061",
+    "created_at": "2026-12-02T06:32:30.864699+00:00",
+    "claimed_by": "claude-a6c35399",
+    "status": "shipped",
+    "release_version": "1.18",
+    "claimed_at": "2026-12-02T06:32:31.420592+00:00",
+    "shipped_at": "2026-12-02T06:38:27.149136+00:00",
+    "shipped_sha": "e078f6b4f023bd2cc664cb26f42754a7e0e6f8b2"
   }
 ]
