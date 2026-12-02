@@ -31,6 +31,7 @@ Personal [Claude Code](https://claude.com/claude-code) skills (`ps-*`) — distr
 | **rokid-glasses-companion** | Engineering standards and hardware trap mitigations for Rokid AI Smart Glasses and Android AR wearables (direct Wi-Fi WebSocket architecture, `AudioSource.MIC` + AGC/limiter, walkie-talkie echo suppression, raw key debouncing, priority 999 `KeyReceiver`). |
 | **multimodal-voice-companion** | Universal protocol standards and audio contracts for real-time live voice/vision companions (WebSocket `/ws/live`, 16 kHz up / 24 kHz down linear PCM, mandatory barge-in buffer flush contracts, dual-ended RMS dBFS telemetry, reconnect resilience). |
 | **agentic-vault** | Deterministic Second Brain operating system managing knowledge across 4 Big Phases and 3 Core Categories with Go static gateway (`vault-engine`), append-only capture ledger, optimistic concurrency control (OCC), and human review queues. |
+| **wave-team** | Contract-first multi-domain wave orchestration (`init` / `run` / `update`) with MECE file ownership, Bypass Gate, Git/Worktree Merge Contract, independent falsifier VETO loop, persistent `.claude/state/wave-ledger.json` 3-strike circuit breaker, and stdlib `scripts/validate_org.py` (`validate`, `check-diff`, `check-ledger`) across Claude Code, AGY, and Codex. |
 
 The `ps-release-workflow-*` skills are thin wrappers over a shared Python engine
 ([`engine/ps-release-workflow`](engine/ps-release-workflow)) — they call its scripts at runtime, so the

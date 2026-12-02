@@ -363,5 +363,11 @@
     "title": "Self-hosted CI runner helper and CI policy (runners + branch protection)",
     "created_at": "2026-12-01T04:07:39.210387+00:00",
     "promoted_to": "F-043"
+  },
+  {
+    "id": "I-060",
+    "title": "Add wave-team global skill and org validator",
+    "created_at": "2026-12-02T06:00:28.951738+00:00",
+    "promoted_to": "F-044"
   }
 ]
