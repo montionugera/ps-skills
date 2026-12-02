@@ -72,9 +72,9 @@ def _run_precheck(tree: Path, *, gate_base: str | None = None, feature: str | No
         print(f"⚠️ Gate 1 SKIPPED — {precheck} not found in {tree}", file=sys.stderr)
         return None
     def run() -> int:
-        env = None
-        if gate_base and not os.environ.get("PSRW_GATE_BASE"):
-            env = {**os.environ, "PSRW_GATE_BASE": gate_base}
+        env = {k: v for k, v in os.environ.items() if k != "PSRW_GATE_BASE"}
+        if gate_base:
+            env["PSRW_GATE_BASE"] = gate_base
         with gate_slot(f"gate1 {tree.name}"):
             return gate_times.timed(
                 "gate1", tree, lambda: subprocess.run([str(precheck)], cwd=tree, env=env).returncode,
@@ -268,9 +268,12 @@ def ship_current_work(
     # Run Gate 1 from the FEATURE worktree — it verifies the code being shipped
     # (audit A5: resolving from `repo` ran the main checkout's precheck against
     # the main checkout's code). Missing precheck warns loudly but allows.
+    pre_tree_sha = git_run(worktree, "rev-parse", "HEAD^{tree}").stdout.strip()
     rc = _run_precheck(worktree, feature=feature_id)
     if rc is not None and rc != 0:
         raise GateFailedError(f"Gate 1 (scripts/precheck.sh) failed in {worktree}")
+    post_tree_sha = git_run(worktree, "rev-parse", "HEAD^{tree}").stdout.strip()
+    feature_tree_sha = pre_tree_sha if (rc == 0 and post_tree_sha == pre_tree_sha) else None
 
     # Merge feat/<feature_id> into release/<v> in the _release worktree.
     # Serialize the whole merge → re-verify → rollback → mark critical section on
@@ -303,20 +306,32 @@ def ship_current_work(
             git_run(rel_wt, "reset", "--hard", pre_sha)
             raise GateFailedError(f"merge of {feat_branch} into {release_branch} failed: {e}")
 
-        # Re-verify Gate 1 on the MERGED result — precheck resolved from the
-        # _release worktree itself, so it checks the combined release code.
-        # Pass pre_sha as gate_base so selective precheck gates diff the exact
-        # delta introduced onto release/<v> (sync + feature) rather than
-        # re-scanning earlier already-verified features on the release branch.
-        try:
-            rc = _run_precheck(rel_wt, gate_base=pre_sha, feature=f"{feature_id} post-merge")
-        except BaseException:
-            # Any failure (bad hooks.precheck path, gate-slot timeout, Ctrl-C) must not
-            # leave the merge standing: the
-            # raise would otherwise skip the rollback below and escape the lock
-            # with the feature merged on release/<v> while ship reports failure.
-            git_run(rel_wt, "reset", "--hard", pre_sha)
-            raise
+        # Re-verify Gate 1 on the MERGED result — unless the merge produced the
+        # exact same tree SHA already verified in the feature worktree (e.g. a
+        # clean fast-forward merge with zero extra commits) and the caller did
+        # not force double-gating via PSRW_ALWAYS_DOUBLE_GATE=1.
+        merged_tree_sha = git_run(rel_wt, "rev-parse", "HEAD^{tree}").stdout.strip()
+        always_double = os.environ.get("PSRW_ALWAYS_DOUBLE_GATE", "").strip().lower() in ("1", "true", "yes")
+        if (
+            not always_double
+            and feature_tree_sha is not None
+            and merged_tree_sha == feature_tree_sha
+        ):
+            print(
+                f"⏭️  Gate 1 post-merge skipped — merged tree {merged_tree_sha[:12]} "
+                f"matches verified feature tree (set PSRW_ALWAYS_DOUBLE_GATE=1 to force)"
+            )
+            rc = 0
+        else:
+            try:
+                rc = _run_precheck(rel_wt, gate_base=pre_sha, feature=f"{feature_id} post-merge")
+            except BaseException:
+                # Any failure (bad hooks.precheck path, gate-slot timeout, Ctrl-C) must not
+                # leave the merge standing: the
+                # raise would otherwise skip the rollback below and escape the lock
+                # with the feature merged on release/<v> while ship reports failure.
+                git_run(rel_wt, "reset", "--hard", pre_sha)
+                raise
         if rc is not None and rc != 0:
             # Roll back the merge (and any main sync): back to the pre-ship head.
             git_run(rel_wt, "reset", "--hard", pre_sha)
