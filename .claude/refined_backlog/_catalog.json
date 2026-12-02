@@ -564,8 +564,9 @@
     "title": "Default wave-team init in psrw init and ps-skills",
     "from_idea": "I-061",
     "created_at": "2026-12-02T06:32:30.864699+00:00",
-    "claimed_by": null,
-    "status": "open",
-    "release_version": null
+    "claimed_by": "claude-a6c35399",
+    "status": "claimed",
+    "release_version": null,
+    "claimed_at": "2026-12-02T06:32:31.420592+00:00"
   }
 ]
