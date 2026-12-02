@@ -7,6 +7,9 @@ import argparse
 import fnmatch
 import json
 import posixpath
+import re
+import shlex
+import shutil
 import subprocess
 import sys
 from functools import lru_cache
@@ -25,6 +28,25 @@ REQUIRED_TOP_LEVEL = (
     "bypass_threshold",
 )
 GLOB_METACHARS = set("*?[]")
+SHELL_BUILTINS = {
+    "cd",
+    "true",
+    "false",
+    ":",
+    "echo",
+    "export",
+    "set",
+    "test",
+    "[",
+    "pwd",
+    "env",
+    "exec",
+    "printf",
+}
+NOOP_COMMANDS = {"cd", "true", ":", "echo"}
+SCRIPT_EXTS = {".py", ".sh", ".bash", ".zsh", ".js", ".ts", ".mjs", ".cjs", ".rb", ".pl"}
+ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$")
+TEST_DIR_NAMES = {"test", "tests", "__tests__", "spec", "specs"}
 
 
 def normalize_pattern(pattern: str) -> list[str]:
@@ -159,10 +181,99 @@ def _is_valid_glob_list(val: Any, allow_empty: bool = False) -> bool:
     return all(_is_non_empty_str(item) and bool(normalize_pattern(item)) for item in val)
 
 
-def validate_org_data(data: Any) -> list[str]:
+def _split_shell_segments(cmd: str) -> list[str]:
+    segments: list[str] = []
+    buf: list[str] = []
+    in_single = False
+    in_double = False
+    escape = False
+    i = 0
+    n = len(cmd)
+    while i < n:
+        ch = cmd[i]
+        if escape:
+            buf.append(ch)
+            escape = False
+            i += 1
+            continue
+        if ch == "\\" and not in_single:
+            buf.append(ch)
+            escape = True
+            i += 1
+            continue
+        if ch == "'" and not in_double:
+            in_single = not in_single
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == '"' and not in_single:
+            in_double = not in_double
+            buf.append(ch)
+            i += 1
+            continue
+        if not in_single and not in_double:
+            if cmd[i : i + 2] in ("&&", "||"):
+                seg = "".join(buf).strip()
+                if seg:
+                    segments.append(seg)
+                buf = []
+                i += 2
+                continue
+            if ch in (";", "|"):
+                seg = "".join(buf).strip()
+                if seg:
+                    segments.append(seg)
+                buf = []
+                i += 1
+                continue
+        buf.append(ch)
+        i += 1
+    tail = "".join(buf).strip()
+    if tail:
+        segments.append(tail)
+    return segments
+
+
+def _strip_env_prefix(tokens: list[str]) -> list[str]:
+    idx = 0
+    while idx < len(tokens) and ENV_ASSIGN_RE.match(tokens[idx]):
+        idx += 1
+    return tokens[idx:]
+
+
+def _is_fake_visual_qa_cmd(cmd: str) -> bool:
+    segments = _split_shell_segments(cmd)
+    real_segments: list[list[str]] = []
+    for seg in segments:
+        try:
+            tokens = _strip_env_prefix(shlex.split(seg))
+        except ValueError:
+            tokens = _strip_env_prefix(seg.split())
+        if not tokens:
+            continue
+        if tokens[0] in NOOP_COMMANDS:
+            continue
+        real_segments.append(tokens)
+    if not real_segments:
+        return False
+    return all(
+        any(Path(tok).name == "validate_org.py" for tok in tokens)
+        for tokens in real_segments
+    )
+
+
+def validate_org_data(data: Any, *, allow_unfilled: bool = False) -> list[str]:
     errors: list[str] = []
     if not isinstance(data, dict):
         return ["org config must be a JSON object"]
+
+    if "unfilled" in data:
+        if not isinstance(data["unfilled"], bool):
+            errors.append("unfilled must be a boolean")
+        elif data["unfilled"] and not allow_unfilled:
+            errors.append(
+                "org config has unfilled=true; tailor via 'wave-team init' and remove unfilled (or pass --allow-unfilled)"
+            )
 
     for field in REQUIRED_TOP_LEVEL:
         if field not in data:
@@ -258,6 +369,13 @@ def validate_org_data(data: Any) -> list[str]:
                 )
             else:
                 ownership_groups.append(("integrator", integrator["owns"]))
+                if not any(
+                    path_matches_pattern(".claude/team-org.json", pat)
+                    for pat in integrator["owns"]
+                ):
+                    errors.append(
+                        "integrator.owns must cover '.claude/team-org.json' (required for Mode 3 update)"
+                    )
             if not _is_non_empty_str(integrator.get("build_cmd")):
                 errors.append("integrator.build_cmd must be a non-empty string")
 
@@ -277,6 +395,15 @@ def validate_org_data(data: Any) -> list[str]:
                     errors.append(f"{prefix}.kind must be a non-empty string")
                 if not _is_non_empty_str(falsifier.get("gate_cmd")):
                     errors.append(f"{prefix}.gate_cmd must be a non-empty string")
+                if (
+                    _is_non_empty_str(falsifier.get("kind"))
+                    and falsifier["kind"].strip().lower() == "visual-qa"
+                    and _is_non_empty_str(falsifier.get("gate_cmd"))
+                    and _is_fake_visual_qa_cmd(falsifier["gate_cmd"])
+                ):
+                    errors.append(
+                        f"{prefix}: visual-qa falsifier gate_cmd cannot only run validate_org.py"
+                    )
                 if falsifier.get("model_tier") not in VALID_MODEL_TIERS:
                     errors.append(
                         f"{prefix}.model_tier must be one of {sorted(VALID_MODEL_TIERS)}"
@@ -430,13 +557,286 @@ def _git_diff_files(base: str, cwd: str | None = None) -> list[str]:
     return files
 
 
+def _is_test_file(rel_path: str) -> bool:
+    segs = normalize_path(rel_path)
+    if not segs:
+        return False
+    if any(seg.lower() in TEST_DIR_NAMES for seg in segs[:-1]):
+        return True
+    name = segs[-1].lower()
+    return (
+        name.startswith("test_")
+        or "_test." in name
+        or ".test." in name
+        or ".spec." in name
+        or "_spec." in name
+    )
+
+
+def _collect_repo_files(
+    repo_root: Path, ref: str | None = None
+) -> tuple[list[str], list[str], str | None]:
+    if not repo_root.is_dir():
+        return [], [], f"repo root does not exist or is not a directory: {repo_root}"
+
+    if ref is not None:
+        proc = subprocess.run(
+            ["git", "-c", "core.quotepath=false", "ls-tree", "-r", "--name-only", "-z", ref],
+            cwd=str(repo_root),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode != 0:
+            err = proc.stderr.strip() or f"git ls-tree exited {proc.returncode}"
+            return [], [], f"git ls-tree failed for ref {ref!r}: {err}"
+        tracked = [f for f in proc.stdout.split("\0") if f]
+        return tracked, tracked, None
+
+    in_git = subprocess.run(
+        ["git", "-c", "core.quotepath=false", "rev-parse", "--is-inside-work-tree"],
+        cwd=str(repo_root),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if in_git.returncode == 0 and in_git.stdout.strip() == "true":
+        tr_proc = subprocess.run(
+            ["git", "-c", "core.quotepath=false", "ls-files", "-z"],
+            cwd=str(repo_root),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        un_proc = subprocess.run(
+            [
+                "git",
+                "-c",
+                "core.quotepath=false",
+                "ls-files",
+                "--others",
+                "--exclude-standard",
+                "-z",
+            ],
+            cwd=str(repo_root),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if tr_proc.returncode == 0 and un_proc.returncode == 0:
+            tracked = [f for f in tr_proc.stdout.split("\0") if f]
+            untracked = [f for f in un_proc.stdout.split("\0") if f]
+            all_files = list(dict.fromkeys(tracked + untracked))
+            return all_files, tracked, None
+
+    all_files = []
+    for path in sorted(repo_root.rglob("*")):
+        if not path.is_file():
+            continue
+        rel = path.relative_to(repo_root).as_posix()
+        parts = rel.split("/")
+        if ".git" in parts or "__pycache__" in parts:
+            continue
+        all_files.append(rel)
+    return all_files, all_files, None
+
+
+def _build_ref_dirs(files: list[str]) -> set[str]:
+    dirs: set[str] = {"."}
+    for f in files:
+        parts = f.split("/")
+        for i in range(1, len(parts)):
+            dirs.add("/".join(parts[:i]))
+    return dirs
+
+
+def _path_exists_in_repo(
+    rel_target: str,
+    cur_rel: str,
+    repo_root: Path,
+    ref_files: set[str] | None,
+    ref_dirs: set[str] | None,
+    *,
+    expect_dir: bool = False,
+) -> bool:
+    joined = rel_target if cur_rel in ("", ".") else f"{cur_rel}/{rel_target}"
+    norm = posixpath.normpath(joined)
+    if norm == ".." or norm.startswith("../"):
+        return False
+    if ref_files is not None and ref_dirs is not None:
+        if expect_dir:
+            return norm in ref_dirs
+        return norm in ref_files or norm in ref_dirs
+    target = repo_root if norm == "." else repo_root / norm
+    return target.is_dir() if expect_dir else target.exists()
+
+
+def _validate_command(
+    cmd: str,
+    label: str,
+    repo_root: Path,
+    ref_files: set[str] | None,
+    ref_dirs: set[str] | None,
+) -> list[str]:
+    errors: list[str] = []
+    cur_rel = "."
+    for seg in _split_shell_segments(cmd):
+        try:
+            tokens = _strip_env_prefix(shlex.split(seg))
+        except ValueError as exc:
+            errors.append(f"{label}: invalid shell syntax: {exc}")
+            continue
+        if not tokens:
+            continue
+
+        exe = tokens[0]
+        rest = tokens[1:]
+
+        if exe == "cd":
+            if rest and not rest[0].startswith("-"):
+                target_dir = rest[0]
+                if not target_dir.startswith("/"):
+                    if not _path_exists_in_repo(
+                        target_dir, cur_rel, repo_root, ref_files, ref_dirs, expect_dir=True
+                    ):
+                        errors.append(f"{label}: missing directory for cd: {target_dir!r}")
+                    else:
+                        joined = target_dir if cur_rel == "." else f"{cur_rel}/{target_dir}"
+                        cur_rel = posixpath.normpath(joined)
+            continue
+
+        if "/" in exe:
+            if exe.startswith("/"):
+                if not Path(exe).exists():
+                    errors.append(f"{label}: missing executable {exe!r}")
+            elif not _path_exists_in_repo(
+                exe, cur_rel, repo_root, ref_files, ref_dirs, expect_dir=False
+            ):
+                errors.append(f"{label}: missing repo-relative script {exe!r}")
+        elif exe not in SHELL_BUILTINS:
+            if shutil.which(exe) is None:
+                errors.append(f"{label}: executable not found on PATH: {exe!r}")
+
+        i = 0
+        while i < len(rest):
+            tok = rest[i]
+            if tok in ("-c", "-e", "--eval"):
+                break
+            if tok in ("-m", "-k"):
+                i += 2
+                continue
+            if tok.startswith("-"):
+                i += 1
+                continue
+            candidate = tok.split("::", 1)[0]
+            if (
+                not candidate
+                or "://" in candidate
+                or "..." in candidate
+                or any(ch in "*?[]${}=" for ch in candidate)
+            ):
+                i += 1
+                continue
+            is_rel_path = (
+                ("/" in candidate and not candidate.startswith("/"))
+                or Path(candidate).suffix in SCRIPT_EXTS
+            )
+            if is_rel_path and not _path_exists_in_repo(
+                candidate, cur_rel, repo_root, ref_files, ref_dirs, expect_dir=False
+            ):
+                errors.append(f"{label}: missing repo-relative script/path {candidate!r}")
+            i += 1
+
+    return errors
+
+
+def validate_repo_context(
+    data: dict[str, Any], repo_root: Path, *, ref: str | None = None
+) -> tuple[list[str], list[str]]:
+    errors: list[str] = []
+    warnings: list[str] = []
+
+    all_files, tracked_files, collect_err = _collect_repo_files(repo_root, ref=ref)
+    if collect_err is not None:
+        return [collect_err], []
+
+    ref_files = set(tracked_files) if ref is not None else None
+    ref_dirs = _build_ref_dirs(tracked_files) if ref is not None else None
+
+    lanes = data.get("lanes", [])
+    integrator = data.get("integrator", {})
+    falsifiers = data.get("falsifiers", [])
+
+    for lane in lanes:
+        lane_label = f"lane:{lane['id']}"
+        for pat in lane["owns"]:
+            if not any(path_matches_pattern(f, pat) for f in all_files):
+                errors.append(f"dead glob in {lane_label}.owns: {pat!r} matches 0 files")
+        errors.extend(
+            _validate_command(
+                lane["verify_cmd"], f"{lane_label}.verify_cmd", repo_root, ref_files, ref_dirs
+            )
+        )
+
+    for pat in integrator["owns"]:
+        if not any(path_matches_pattern(f, pat) for f in all_files):
+            errors.append(f"dead glob in integrator.owns: {pat!r} matches 0 files")
+    errors.extend(
+        _validate_command(
+            integrator["build_cmd"], "integrator.build_cmd", repo_root, ref_files, ref_dirs
+        )
+    )
+
+    for idx, falsifier in enumerate(falsifiers):
+        errors.extend(
+            _validate_command(
+                falsifier["gate_cmd"],
+                f"falsifiers[{idx}].gate_cmd",
+                repo_root,
+                ref_files,
+                ref_dirs,
+            )
+        )
+
+    all_owns = [pat for lane in lanes for pat in lane["owns"]] + list(integrator["owns"])
+    if tracked_files:
+        unowned = [
+            f for f in tracked_files if not any(path_matches_pattern(f, pat) for pat in all_owns)
+        ]
+        if len(unowned) / len(tracked_files) > 0.20:
+            pct = (len(unowned) / len(tracked_files)) * 100.0
+            warnings.append(
+                f"{len(unowned)}/{len(tracked_files)} ({pct:.1f}%) tracked repo files are unowned (>20%)"
+            )
+
+    for lane in lanes:
+        lane_files = [
+            f for f in all_files if any(path_matches_pattern(f, pat) for pat in lane["owns"])
+        ]
+        if not any(_is_test_file(f) for f in lane_files):
+            warnings.append(f"lane:{lane['id']} has no test files in owns")
+
+    return errors, warnings
+
+
 def cmd_validate(args: argparse.Namespace) -> int:
     data = _load_json(Path(args.org_file))
-    errors = validate_org_data(data)
+    errors = validate_org_data(data, allow_unfilled=args.allow_unfilled)
     if errors:
         for err in errors:
             print(f"FAIL: {err}", file=sys.stderr)
         return 2
+
+    if args.repo_root is not None or args.ref is not None:
+        repo_root = Path(args.repo_root) if args.repo_root is not None else Path(".")
+        repo_errors, repo_warnings = validate_repo_context(data, repo_root, ref=args.ref)
+        for warn in repo_warnings:
+            print(f"WARN: {warn}", file=sys.stderr)
+        if repo_errors:
+            for err in repo_errors:
+                print(f"FAIL: {err}", file=sys.stderr)
+            return 2
+
     print(f"OK: {args.org_file} ({len(data['lanes'])} lane(s), 0 overlaps)")
     return 0
 
@@ -488,6 +888,19 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_val = sub.add_parser("validate", help="Validate team-org.json schema and disjointness")
     p_val.add_argument("org_file", help="Path to team-org.json")
+    p_val.add_argument(
+        "--allow-unfilled",
+        action="store_true",
+        help="Allow org configs marked with unfilled=true (e.g. psrw init stub)",
+    )
+    p_val.add_argument(
+        "--repo-root",
+        help="Repository root directory for dead-glob, command, and coverage checks",
+    )
+    p_val.add_argument(
+        "--ref",
+        help="Optional git ref to inspect via git ls-tree instead of working tree",
+    )
     p_val.set_defaults(func=cmd_validate)
 
     p_diff = sub.add_parser("check-diff", help="Verify modified files stay inside lane ownership")

@@ -36,20 +36,32 @@ Bootstrap `.claude/team-org.json` for a repo:
    - **N `lanes[]`** with strictly disjoint `owns[]`, explicit `forbidden[]`, fast scoped `<10s` `verify_cmd`, and `model_tier` (`pro` | `standard` | `flash`).
    - **1 `integrator`** as the sole owner of shared entrypoints (`index.*`, `package.json`, `README.md`, router/wiring) and the full `build_cmd`.
    - **1–2 `falsifiers[]`** with `kind`, `gate_cmd`, `model_tier`, and `veto: true`.
-3. Write `.claude/team-org.json` (`<= 120` lines) and validate immediately:
+3. Write `.claude/team-org.json` (`<= 120` lines, removing any `"unfilled": true` stub flag and ensuring `integrator.owns` covers `.claude/team-org.json`) and validate immediately:
    ```bash
-   python3 ~/.claude/skills/wave-team/scripts/validate_org.py validate .claude/team-org.json
+   python3 ~/.claude/skills/wave-team/scripts/validate_org.py validate --repo-root . .claude/team-org.json
    ```
-   Must exit `0` before proceeding.
-4. Add `.claude/state/wave-ledger.json` (or `.claude/state/`) to `.gitignore` so wave state stays untracked.
-5. Add a 2-line pointer in the repo's `CLAUDE.md` (if present). Do **not** duplicate role prose into hand-edited `.claude/agents/*.md` files.
+   Must exit `0` before proceeding (checks schema, disjoint globs, dead globs, and executable/script paths).
+4. Run the **Level 2 Smoke Test** before finishing `init`:
+   - Time each lane's `verify_cmd` and confirm it completes in `<10s`.
+   - Negative `check-diff` check (out-of-bounds file must exit `2`):
+     ```bash
+     python3 ~/.claude/skills/wave-team/scripts/validate_org.py check-diff \
+       --org .claude/team-org.json --lane <lane-id> --files README.md
+     ```
+   - Mode 3 `integrator` round-trip (`.claude/team-org.json` must exit `0`):
+     ```bash
+     python3 ~/.claude/skills/wave-team/scripts/validate_org.py check-diff \
+       --org .claude/team-org.json --lane integrator --files .claude/team-org.json
+     ```
+5. Add `.claude/state/wave-ledger.json` (or `.claude/state/`) to `.gitignore` so wave state stays untracked.
+6. Add a 2-line pointer in the repo's `CLAUDE.md` (if present). Do **not** duplicate role prose into hand-edited `.claude/agents/*.md` files.
 
 ---
 
 ## Mode 2 — `run` (Contract-First Wave Loop)
 
 ### Step 1: Validate Org & Load Ledger
-- Run `validate_org.py validate .claude/team-org.json` (must exit `0`).
+- Run `validate_org.py validate --repo-root . .claude/team-org.json` (must exit `0`; rejects `"unfilled": true` stubs, dead globs, and missing scripts).
 - Read `.claude/state/wave-ledger.json` if present (`wave_n`, `defect_fingerprints`, `strike_count`, `regressions`) and run `validate_org.py check-ledger .claude/state/wave-ledger.json`.
 
 ### Step 2: Contract Freeze
@@ -95,7 +107,7 @@ Update `.claude/team-org.json` in the **same commit as the fix** ONLY when one o
 2. A recurring falsifier finding (`>= 2x`).
 3. A new repository domain is added.
 
-Re-run `validate_org.py validate .claude/team-org.json` (must exit `0`).
+Re-run `validate_org.py validate --repo-root . .claude/team-org.json` (must exit `0`).
 
 ---
 
@@ -136,7 +148,7 @@ Build each lane's inline brief directly from `.claude/team-org.json` (do not rel
   ],
   "integrator": {
     "role": "Integrator",
-    "owns": ["src/index.ts", "package.json", "README.md"],
+    "owns": ["src/index.ts", "package.json", "README.md", ".claude/team-org.json"],
     "build_cmd": "pnpm build"
   },
   "falsifiers": [
