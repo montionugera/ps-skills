@@ -27,11 +27,13 @@ Opt the current repo into ps-release-workflow. Run ONCE per repo.
 5. Stamps `scripts/precheck.sh` (Gate 1) and `scripts/integration.sh` (Gate 2) from templates
    when absent — never over an existing script. Each has labelled slots; an unfilled slot
    prints `UNFILLED GATE SLOT: <name>` and fails Gate 2 unless marked `# n/a: <reason>`.
-6. Commits the opt-in as `chore: adopt ps-release-workflow`.
+6. Scaffolds a valid `.claude/team-org.json` for `wave-team` when neither `.claude/team-org.json`
+   nor `docs/studio/agent-org.json` exists (`.claude/state/wave-ledger.json` is gitignored via `.claude/state/`).
+7. Commits the opt-in as `chore: adopt ps-release-workflow`.
 
 ## Then
 
-Open the first release: `psrw new-release`.
+Tailor `.claude/team-org.json` via `wave-team init` (validate with `validate_org.py validate .claude/team-org.json`), then open the first release: `psrw new-release`.
 
 ## Refuses if
 

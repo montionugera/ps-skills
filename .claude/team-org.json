@@ -1,0 +1,113 @@
+{
+  "version": 1,
+  "repo": "ps-skills",
+  "archetype": "multi-package",
+  "bypass_threshold": {
+    "max_lines": 250,
+    "max_files": 3
+  },
+  "orchestrator": {
+    "role": "chief_of_staff",
+    "edits_code": false
+  },
+  "lanes": [
+    {
+      "id": "skills-lane",
+      "role": "Skills & Hooks Specialist",
+      "owns": [
+        "skills/**"
+      ],
+      "forbidden": [
+        "README.md",
+        "install.sh",
+        "CLAUDE.md",
+        "engine/**",
+        "bin/**"
+      ],
+      "verify_cmd": "python3 -m pytest tests/test_wave_team_validate_org.py -q",
+      "model_tier": "standard"
+    },
+    {
+      "id": "engine-lane",
+      "role": "Release Engine Specialist",
+      "owns": [
+        "engine/ps-release-workflow/**"
+      ],
+      "forbidden": [
+        "README.md",
+        "install.sh",
+        "CLAUDE.md",
+        "skills/**",
+        "bin/**"
+      ],
+      "verify_cmd": "pytest engine/ps-release-workflow/tests -q -m 'not slow'",
+      "model_tier": "standard"
+    },
+    {
+      "id": "bin-tools-lane",
+      "role": "CLI & Tests Specialist",
+      "owns": [
+        "bin/**",
+        "tests/**"
+      ],
+      "forbidden": [
+        "README.md",
+        "install.sh",
+        "CLAUDE.md",
+        "skills/**",
+        "engine/**"
+      ],
+      "verify_cmd": "python3 -m compileall -q tests",
+      "model_tier": "standard"
+    },
+    {
+      "id": "vault-engine-lane",
+      "role": "Vault Engine Go Specialist",
+      "owns": [
+        "tools/vault-engine/**"
+      ],
+      "forbidden": [
+        "README.md",
+        "install.sh",
+        "CLAUDE.md",
+        "skills/**",
+        "engine/**",
+        "bin/**"
+      ],
+      "verify_cmd": "cd tools/vault-engine && go test -count=1 ./cmd/... ./pkg/vault ./pkg/agent ./pkg/daemon ./pkg/workflow",
+      "model_tier": "standard"
+    }
+  ],
+  "integrator": {
+    "role": "Integrator",
+    "owns": [
+      "README.md",
+      "install.sh",
+      "CLAUDE.md",
+      ".claude/team-org.json",
+      "scripts/**",
+      ".github/**"
+    ],
+    "build_cmd": "scripts/precheck.sh"
+  },
+  "falsifiers": [
+    {
+      "id": "precheck-gate",
+      "kind": "script",
+      "gate_cmd": "scripts/precheck.sh",
+      "model_tier": "flash",
+      "veto": true
+    },
+    {
+      "id": "code-falsifier",
+      "kind": "aios-review-chain",
+      "gate_cmd": "python3 .github/scripts/check_test_coverage.py",
+      "model_tier": "pro",
+      "veto": true
+    }
+  ],
+  "known_traps": [
+    "skills/ps-release-workflow-*/SKILL.md body must stay <= 40 non-blank lines (test_docs_single_source.py)",
+    "Every tracked test file must run in scripts/ci.sh (check_test_coverage.py)"
+  ]
+}

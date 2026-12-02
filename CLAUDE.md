@@ -80,3 +80,4 @@ clean) plus HTML and React templates in `assets/`. Built explanations live under
 - Specs and plans for in-flight features go in `.claude/refined_backlog/F-NNN-<slug>/{spec,plan}.md`. Standalone
   design docs go in `docs/superpowers/{specs,plans}/`. Research notes go in `research/`.
 - When a change adds a skill, verb, CLI or env var, update `README.md` in the same change.
+- **Wave Team:** Multi-domain lanes and ownership live in `.claude/team-org.json` (bypass inline for ≤250 lines / ≤3 files). Validate edits with `python3 skills/wave-team/scripts/validate_org.py validate .claude/team-org.json`.

@@ -87,3 +87,35 @@ def test_help_does_not_initialize(tmp_repo, tmp_path):
     assert proc.returncode == 0
     assert "usage:" in proc.stdout.lower()
     assert not (tmp_repo / ".release.json").exists(), "--help opted the repo in"
+
+
+def test_scaffolds_valid_team_org_json(tmp_repo: Path):
+    import subprocess, sys
+    init_repo(tmp_repo)
+    org_path = tmp_repo / ".claude" / "team-org.json"
+    assert org_path.is_file()
+    validator = Path(__file__).resolve().parents[3] / "skills" / "wave-team" / "scripts" / "validate_org.py"
+    proc = subprocess.run(
+        [sys.executable, str(validator), "validate", str(org_path)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_preserves_existing_team_org_json(tmp_repo: Path):
+    org_path = tmp_repo / ".claude" / "team-org.json"
+    org_path.parent.mkdir(parents=True, exist_ok=True)
+    sentinel = '{"custom": true}\n'
+    org_path.write_text(sentinel)
+    init_repo(tmp_repo)
+    assert org_path.read_text() == sentinel
+
+
+def test_skips_team_org_when_legacy_agent_org_exists(tmp_repo: Path):
+    legacy = tmp_repo / "docs" / "studio" / "agent-org.json"
+    legacy.parent.mkdir(parents=True, exist_ok=True)
+    legacy.write_text('{"legacy": true}\n')
+    init_repo(tmp_repo)
+    assert not (tmp_repo / ".claude" / "team-org.json").exists()
