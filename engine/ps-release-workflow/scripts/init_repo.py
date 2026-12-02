@@ -65,15 +65,46 @@ def _stamp_gate_templates(repo: Path) -> list[str]:
     return stamped
 
 
+_IGNORED_TOP_DIRS = {
+    "scripts",
+    "node_modules",
+    "__pycache__",
+    "venv",
+    "dist",
+    "build",
+    "target",
+    "vendor",
+}
+
+
+def _detect_top_level_owns(repo: Path) -> list[str]:
+    detected: list[str] = []
+    for entry in sorted(repo.iterdir(), key=lambda p: p.name):
+        if not entry.is_dir() or entry.is_symlink():
+            continue
+        if entry.name.startswith(".") or entry.name in _IGNORED_TOP_DIRS:
+            continue
+        if any(p.is_file() for p in entry.rglob("*")):
+            detected.append(f"{entry.name}/**")
+    return detected or ["src/**"]
+
+
 def _scaffold_team_org(repo: Path) -> list[str]:
-    """Create a minimal valid .claude/team-org.json when no org config exists."""
+    """Create an unfilled .claude/team-org.json stub when no org config exists."""
     target = repo / ".claude" / "team-org.json"
     legacy = repo / "docs" / "studio" / "agent-org.json"
     if target.exists() or target.is_symlink() or legacy.exists() or legacy.is_symlink():
         return []
     target.parent.mkdir(parents=True, exist_ok=True)
+    lane_owns = _detect_top_level_owns(repo)
+    integrator_owns = [
+        *[doc for doc in ("README.md", "CLAUDE.md") if (repo / doc).exists()],
+        ".claude/team-org.json",
+        "scripts/**",
+    ]
     org = {
         "version": 1,
+        "unfilled": True,
         "repo": repo.name or "repo",
         "archetype": "multi-package",
         "bypass_threshold": {"max_lines": 250, "max_files": 3},
@@ -82,15 +113,15 @@ def _scaffold_team_org(repo: Path) -> list[str]:
             {
                 "id": "domain-core",
                 "role": "Core Domain Specialist",
-                "owns": ["src/**"],
-                "forbidden": ["README.md", "CLAUDE.md", "scripts/**"],
+                "owns": lane_owns,
+                "forbidden": ["README.md", "CLAUDE.md", ".claude/team-org.json", "scripts/**"],
                 "verify_cmd": "scripts/precheck.sh",
                 "model_tier": "standard",
             }
         ],
         "integrator": {
             "role": "Integrator",
-            "owns": ["README.md", "CLAUDE.md", "scripts/**"],
+            "owns": integrator_owns,
             "build_cmd": "scripts/precheck.sh",
         },
         "falsifiers": [
@@ -175,8 +206,8 @@ def main() -> int:
     print(f"✅ Initialized ps-release-workflow in {repo}")
     print("   Gate templates: scripts/precheck.sh (Gate 1), scripts/integration.sh (Gate 2).")
     print("   Fill each slot or mark it `# n/a: <reason>` — unfilled Gate 2 slots fail promote.")
-    print("   Wave team org: .claude/team-org.json — tailor lanes via `wave-team init` and run:")
-    print("   python3 ~/.claude/skills/wave-team/scripts/validate_org.py validate .claude/team-org.json")
+    print("   Wave team org: .claude/team-org.json (unfilled stub) — tailor lanes via `wave-team init` and run:")
+    print("   python3 ~/.claude/skills/wave-team/scripts/validate_org.py validate --repo-root . .claude/team-org.json")
     return 0
 
 
