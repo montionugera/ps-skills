@@ -19,6 +19,11 @@ SLOTS = 2
 DEFAULT_TIMEOUT = 120.0
 SWAP_PRESSURE = 0.70
 SWAP_CRITICAL = 0.85
+PRESSURE_LEVEL_CRITICAL = 2
+MEMORY_FREE_MIN_PCT = 20
+SWAP_USED_MAX_MB = 8192
+LOAD_PER_CPU_MAX = 2.0
+TELEMETRY_TIMEOUT = 5
 _UNIT_MB = {"K": 1 / 1024, "M": 1.0, "G": 1024.0}
 _announced = False
 
@@ -44,38 +49,71 @@ def _simulator_booted() -> bool:
 
 
 def _swap_used_fraction():
-    """Fraction of swap in use, or None when there is no swap or it cannot be read."""
-    if sys.platform == "darwin":
-        sysctl_bin = shutil.which("sysctl") or (
-            "/usr/sbin/sysctl" if Path("/usr/sbin/sysctl").is_file() else "sysctl"
-        )
-        try:
-            out = subprocess.run([sysctl_bin, "-n", "vm.swapusage"],
-                                 capture_output=True, text=True, timeout=5).stdout
-        except (OSError, subprocess.SubprocessError):
-            return None
-        m = re.search(r"total = ([\d.]+)([KMG])\s+used = ([\d.]+)([KMG])", out)
-        if not m:
-            return None
-        total = float(m[1]) * _UNIT_MB[m[2]]
-        used = float(m[3]) * _UNIT_MB[m[4]]
-    else:
-        try:
-            info = dict(re.findall(r"^(Swap\w+):\s+(\d+)", Path("/proc/meminfo").read_text(), re.M))
-            total = float(info["SwapTotal"])
-            used = total - float(info["SwapFree"])
-        except (OSError, KeyError, ValueError):
-            return None
+    """Linux only: fraction of swap in use, or None when there is no swap or it cannot be read."""
+    try:
+        info = dict(re.findall(r"^(Swap\w+):\s+(\d+)", Path("/proc/meminfo").read_text(), re.M))
+        total = float(info["SwapTotal"])
+        used = total - float(info["SwapFree"])
+    except (OSError, KeyError, ValueError):
+        return None
     return used / total if total > 0 else None
+
+
+def _telemetry(name, fallback, *args):
+    for exe in dict.fromkeys(filter(None, (shutil.which(name), fallback))):
+        try:
+            proc = subprocess.run([exe, *args], capture_output=True, text=True, timeout=TELEMETRY_TIMEOUT)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if proc.returncode == 0 and proc.stdout.strip():
+            return proc.stdout
+    return ""
+
+
+def _darwin_pressure():
+    level_out = _telemetry("sysctl", "/usr/sbin/sysctl", "-n", "kern.memorystatus_vm_pressure_level").strip()
+    level = int(level_out) if level_out.isdigit() else None
+    m = re.search(r"memory free percentage:\s*(\d+)%",
+                  _telemetry("memory_pressure", "/usr/bin/memory_pressure", "-Q"), re.I)
+    free = int(m[1]) if m else None
+    m = re.search(r"used\s*=\s*([\d.]+)\s*([KMG])", _telemetry("sysctl", "/usr/sbin/sysctl", "-n", "vm.swapusage"))
+    swap_mb = float(m[1]) * _UNIT_MB[m[2]] if m else None
+    try:
+        load = os.getloadavg()[0]
+    except OSError:
+        load = None
+    ncpu = os.cpu_count() or 1
+    missing = [n for n, v in (("vm_pressure_level", level), ("memory_pressure", free),
+                              ("vm.swapusage", swap_mb), ("loadavg", load)) if v is None]
+    if missing:
+        return True, "macOS telemetry unreadable (" + ", ".join(missing) + "), failing closed"
+    summary = f"vm_pressure_level={level}, free={free}%, swap={swap_mb:.0f}MB, load={load:.1f}/{ncpu}"
+    triggers = [t for t, hit in (
+        (f"vm_pressure_level={level}", level >= PRESSURE_LEVEL_CRITICAL),
+        (f"free={free}%", free < MEMORY_FREE_MIN_PCT),
+        (f"swap={swap_mb:.0f}MB", swap_mb >= SWAP_USED_MAX_MB),
+        (f"load={load:.1f}/{ncpu}", load >= LOAD_PER_CPU_MAX * ncpu),
+    ) if hit]
+    if triggers:
+        return True, "memory pressure: " + ", ".join(triggers) + f" ({summary})"
+    return False, summary
+
+
+def _memory_pressured(swap_limit):
+    """(is_pressured, reason). macOS reads four live signals; Linux compares swap use to swap_limit."""
+    if sys.platform == "darwin":
+        return _darwin_pressure()
+    swap = _swap_used_fraction()
+    if swap is not None and swap > swap_limit:
+        return True, f"swap {swap:.0%} used (> {swap_limit:.0%})"
+    return False, "swap " + ("unknown" if swap is None else f"{swap:.0%} used")
 
 
 def _auto_slots():
     if _simulator_booted():
         return 1, "an iOS simulator is booted"
-    swap = _swap_used_fraction()
-    if swap is not None and swap > SWAP_PRESSURE:
-        return 1, f"swap {swap:.0%} used (> {SWAP_PRESSURE:.0%})"
-    return 2, "no booted simulator, swap " + ("unknown" if swap is None else f"{swap:.0%} used")
+    pressured, reason = _memory_pressured(SWAP_PRESSURE)
+    return (1, reason) if pressured else (2, "no booted simulator, " + reason)
 
 
 def _slots_from_env():
@@ -86,14 +124,11 @@ def _slots_from_env():
     clamped = False
     try:
         env_slots = max(1, int(raw))
-        swap = _swap_used_fraction() if env_slots >= 2 else None
-        if swap is not None and swap > SWAP_CRITICAL:
+        pressured, why = _memory_pressured(SWAP_CRITICAL) if env_slots >= 2 else (False, "")
+        if pressured:
             slots = 1
             clamped = True
-            reason = (
-                f"swap {swap:.0%} used (> {SWAP_CRITICAL:.0%}, "
-                f"clamped from PSRW_GATE_SLOTS={env_slots})"
-            )
+            reason = f"{why} (clamped from PSRW_GATE_SLOTS={env_slots})"
         else:
             slots, reason = env_slots, "PSRW_GATE_SLOTS"
     except ValueError:
