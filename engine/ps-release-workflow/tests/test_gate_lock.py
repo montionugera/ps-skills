@@ -6,6 +6,7 @@ from lib import gate_lock
 
 REAL_AUTO_SLOTS = gate_lock._auto_slots
 REAL_SWAP_USED_FRACTION = gate_lock._swap_used_fraction
+REAL_MEMORY_PRESSURED = gate_lock._memory_pressured
 
 
 def test_second_holder_times_out_when_only_one_slot(tmp_path, monkeypatch):
@@ -67,6 +68,8 @@ def _real_auto(monkeypatch, *, booted, swap):
     monkeypatch.setattr(gate_lock, "_auto_slots", REAL_AUTO_SLOTS)
     monkeypatch.delenv("PSRW_GATE_SLOTS", raising=False)
     monkeypatch.setattr(gate_lock, "_simulator_booted", lambda: booted)
+    monkeypatch.setattr(gate_lock, "_memory_pressured", REAL_MEMORY_PRESSURED)
+    monkeypatch.setattr(gate_lock.sys, "platform", "linux")
     monkeypatch.setattr(gate_lock, "_swap_used_fraction", lambda: swap)
     monkeypatch.setattr(gate_lock, "_announced", False)
 
@@ -100,7 +103,7 @@ def test_critical_swap_clamps_explicit_env_to_one(monkeypatch, capsys):
     assert gate_lock.SWAP_CRITICAL == pytest.approx(0.85)
     assert gate_lock._slots_from_env() == 1
     err = capsys.readouterr().err
-    assert "[gate-lock] 1 gate slot(s): swap 90% used (> 85%, clamped from PSRW_GATE_SLOTS=2)" in err
+    assert "[gate-lock] 1 gate slot(s): swap 90% used (> 85%) (clamped from PSRW_GATE_SLOTS=2)" in err
 
 
 def test_explicit_env_honored_when_swap_is_low_or_at_boundary(monkeypatch, capsys):
@@ -122,25 +125,7 @@ def test_critical_swap_clamps_higher_explicit_env_value(monkeypatch, capsys):
     monkeypatch.setenv("PSRW_GATE_SLOTS", "4")
     assert gate_lock._slots_from_env() == 1
     err = capsys.readouterr().err
-    assert "[gate-lock] 1 gate slot(s): swap 96% used (> 85%, clamped from PSRW_GATE_SLOTS=4)" in err
-
-
-def test_macos_swapusage_is_parsed(monkeypatch):
-    out = "total = 10240.00M  used = 9137.56M  free = 1102.44M  (encrypted)\n"
-    monkeypatch.setattr(gate_lock, "_swap_used_fraction", REAL_SWAP_USED_FRACTION)
-    monkeypatch.setattr(gate_lock.sys, "platform", "darwin")
-    monkeypatch.setattr(gate_lock.subprocess, "run",
-                        lambda *a, **k: gate_lock.subprocess.CompletedProcess(a, 0, out, ""))
-    assert gate_lock._swap_used_fraction() == pytest.approx(9137.56 / 10240.0)
-
-
-def test_macos_zero_swap_is_unknown(monkeypatch):
-    out = "total = 0.00M  used = 0.00M  free = 0.00M  (encrypted)\n"
-    monkeypatch.setattr(gate_lock, "_swap_used_fraction", REAL_SWAP_USED_FRACTION)
-    monkeypatch.setattr(gate_lock.sys, "platform", "darwin")
-    monkeypatch.setattr(gate_lock.subprocess, "run",
-                        lambda *a, **k: gate_lock.subprocess.CompletedProcess(a, 0, out, ""))
-    assert gate_lock._swap_used_fraction() is None
+    assert "[gate-lock] 1 gate slot(s): swap 96% used (> 85%) (clamped from PSRW_GATE_SLOTS=4)" in err
 
 
 def test_linux_meminfo_swap_is_parsed(monkeypatch, tmp_path):
@@ -171,3 +156,135 @@ def test_invalid_env_is_named_in_the_announcement(monkeypatch, capsys):
     monkeypatch.setenv("PSRW_GATE_SLOTS", "two")
     assert gate_lock._slots_from_env() == 2
     assert "ignored invalid PSRW_GATE_SLOTS='two'" in capsys.readouterr().err
+
+
+HEALTHY_SWAP = "total = 7168.00M  used = 6000.00M  free = 1168.00M  (encrypted)"
+
+
+def _fake_mac(monkeypatch, *, level="1", free=40, swap=HEALTHY_SWAP, load=3.0):
+    def run(argv, **kwargs):
+        cmd = " ".join(argv)
+        assert kwargs.get("timeout") == 5
+        out = {"kern.memorystatus_vm_pressure_level": f"{level}\n",
+               "memory_pressure": f"The system has 38654705664.\nSystem-wide memory free percentage: {free}%\n",
+               "vm.swapusage": f"{swap}\n"}
+        key = next(k for k in out if k in cmd)
+        return gate_lock.subprocess.CompletedProcess(argv, 0, out[key], "")
+
+    monkeypatch.setattr(gate_lock, "_auto_slots", REAL_AUTO_SLOTS)
+    monkeypatch.setattr(gate_lock, "_memory_pressured", REAL_MEMORY_PRESSURED)
+    monkeypatch.setattr(gate_lock, "_simulator_booted", lambda: False)
+    monkeypatch.setattr(gate_lock.sys, "platform", "darwin")
+    monkeypatch.setattr(gate_lock.subprocess, "run", run)
+    monkeypatch.setattr(gate_lock.os, "getloadavg", lambda: (load, load, load))
+    monkeypatch.setattr(gate_lock.os, "cpu_count", lambda: 14)
+    monkeypatch.setattr(gate_lock, "_announced", False)
+
+
+def _slots(monkeypatch, env):
+    if env is None:
+        monkeypatch.delenv("PSRW_GATE_SLOTS", raising=False)
+    else:
+        monkeypatch.setenv("PSRW_GATE_SLOTS", env)
+    monkeypatch.setattr(gate_lock, "_announced", False)
+    return gate_lock._slots_from_env()
+
+
+@pytest.mark.parametrize("override,signal", [
+    ({"level": "2"}, "vm_pressure_level=2"),
+    ({"level": "4"}, "vm_pressure_level=4"),
+    ({"free": 14}, "free=14%"),
+    ({"free": 19}, "free=19%"),
+    ({"swap": "total = 10240.00M  used = 9000.00M  free = 1240.00M  (encrypted)"}, "swap=9000MB"),
+    ({"swap": "total = 10.00G  used = 8.00G  free = 2.00G  (encrypted)"}, "swap=8192MB"),
+    ({"load": 30.2}, "load=30.2/14"),
+    ({"load": 28.0}, "load=28.0/14"),
+])
+def test_each_macos_signal_clamps_auto_and_explicit_env(monkeypatch, capsys, override, signal):
+    _fake_mac(monkeypatch, **override)
+    assert _slots(monkeypatch, None) == 1
+    assert _slots(monkeypatch, "2") == 1
+    err = capsys.readouterr().err
+    assert f"memory pressure: {signal}" in err
+    assert "clamped from PSRW_GATE_SLOTS=2" in err
+
+
+def test_healthy_mac_with_high_swap_percentage_allows_two_slots(monkeypatch, capsys):
+    _fake_mac(monkeypatch, free=20, load=27.9)
+    assert _slots(monkeypatch, None) == 2
+    assert _slots(monkeypatch, "2") == 2
+    err = capsys.readouterr().err
+    assert "no booted simulator, vm_pressure_level=1, free=20%, swap=6000MB, load=27.9/14" in err
+    assert "clamped" not in err
+
+
+@pytest.mark.parametrize("fail,exc", [
+    ("kern.memorystatus_vm_pressure_level", OSError("no sysctl")),
+    ("memory_pressure", gate_lock.subprocess.TimeoutExpired("memory_pressure", 5)),
+    ("vm.swapusage", OSError("no sysctl")),
+])
+def test_unreadable_macos_telemetry_fails_closed(monkeypatch, capsys, fail, exc):
+    _fake_mac(monkeypatch)
+    real_run = gate_lock.subprocess.run
+
+    def run(argv, **kwargs):
+        if fail in " ".join(argv):
+            raise exc
+        return real_run(argv, **kwargs)
+
+    monkeypatch.setattr(gate_lock.subprocess, "run", run)
+    assert _slots(monkeypatch, None) == 1
+    assert _slots(monkeypatch, "2") == 1
+    assert "failing closed" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("override", [
+    {"level": "warn"},
+    {"free": "unknown"},
+    {"swap": "garbage"},
+])
+def test_unparseable_macos_telemetry_fails_closed(monkeypatch, override):
+    _fake_mac(monkeypatch, **override)
+    pressured, reason = gate_lock._memory_pressured(gate_lock.SWAP_CRITICAL)
+    assert pressured is True
+    assert "failing closed" in reason
+
+
+def test_nonzero_exit_and_unreadable_loadavg_fail_closed(monkeypatch):
+    _fake_mac(monkeypatch)
+    monkeypatch.setattr(gate_lock.subprocess, "run",
+                        lambda argv, **k: gate_lock.subprocess.CompletedProcess(argv, 1, "2\n", ""))
+    assert gate_lock._memory_pressured(gate_lock.SWAP_CRITICAL)[0] is True
+    _fake_mac(monkeypatch)
+
+    def no_load():
+        raise OSError("no loadavg")
+
+    monkeypatch.setattr(gate_lock.os, "getloadavg", no_load)
+    pressured, reason = gate_lock._memory_pressured(gate_lock.SWAP_CRITICAL)
+    assert pressured is True and "loadavg" in reason
+
+
+def test_telemetry_falls_back_to_absolute_paths_off_path(monkeypatch):
+    seen = []
+    _fake_mac(monkeypatch)
+    real_run = gate_lock.subprocess.run
+    monkeypatch.setattr(gate_lock.shutil, "which", lambda _: None)
+    monkeypatch.setattr(gate_lock.subprocess, "run", lambda argv, **k: seen.append(argv[0]) or real_run(argv, **k))
+    assert gate_lock._memory_pressured(gate_lock.SWAP_CRITICAL)[0] is False
+    assert set(seen) == {"/usr/sbin/sysctl", "/usr/bin/memory_pressure"}
+
+
+def test_broken_binary_on_path_falls_back_to_absolute_path(monkeypatch):
+    _fake_mac(monkeypatch)
+    real_run = gate_lock.subprocess.run
+    monkeypatch.setattr(gate_lock.shutil, "which", lambda name: f"/opt/shim/{name}")
+
+    def run(argv, **kwargs):
+        if argv[0].startswith("/opt/shim/"):
+            raise OSError("broken shim")
+        return real_run(argv, **kwargs)
+
+    monkeypatch.setattr(gate_lock.subprocess, "run", run)
+    monkeypatch.delenv("PSRW_GATE_SLOTS", raising=False)
+    assert gate_lock._slots_from_env() == 2
