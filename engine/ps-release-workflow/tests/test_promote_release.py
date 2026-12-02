@@ -788,7 +788,10 @@ def test_promote_babysit_checks_that_never_register_stop_before_merge(
 def test_promote_babysit_real_check_failure_is_not_retried(
         tmp_repo_with_release: Path, fixed_owner: str, monkeypatch):
     import scripts.promote_release as pr_mod
-    monkeypatch.setattr(pr_mod.time, "sleep", lambda s: pytest.fail("must not wait on a real failure"))
+    import types
+    no_wait = types.SimpleNamespace(monotonic=pr_mod.time.monotonic,
+                                    sleep=lambda s: pytest.fail("must not wait on a real failure"))
+    monkeypatch.setattr(pr_mod, "time", no_wait)
     feat = _setup_and_ship_feature(tmp_repo_with_release, fixed_owner)
     gh = FakeGh({"checks": (1, "", "X some checks were not successful")})
     with pytest.raises(Gate2FailedError, match="NOT merging"):
