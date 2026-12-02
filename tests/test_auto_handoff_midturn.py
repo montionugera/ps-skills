@@ -26,7 +26,7 @@ class MidturnTest(unittest.TestCase):
         self.transcript.write_text("\n".join(list(lines) + list(extra)) + "\n")
 
     def run_hook(self, notices=True, stdin=None, **payload):
-        env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE_AUTO_HANDOFF")}
+        env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE_AUTO_HANDOFF") and k != "OPENBOT_AGENT_PROCESS"}
         env.update({"CLAUDE_AUTO_HANDOFF_STATE_DIR": str(self.dir), "CLAUDE_AUTO_HANDOFF_LOG": str(self.log)})
         if notices:
             env["CLAUDE_AUTO_HANDOFF_NOTICES"] = "1"
@@ -90,7 +90,7 @@ class MidturnTest(unittest.TestCase):
         env_out = subprocess.run(
             [sys.executable, str(HOOK)], capture_output=True, text=True, timeout=30,
             input=json.dumps({"session_id": self.session, "transcript_path": str(self.transcript)}),
-            env={**os.environ, "CLAUDE_AUTO_HANDOFF": "0", "CLAUDE_AUTO_HANDOFF_NOTICES": "1",
+            env={**{k: v for k, v in os.environ.items() if k != "OPENBOT_AGENT_PROCESS"}, "CLAUDE_AUTO_HANDOFF": "0", "CLAUDE_AUTO_HANDOFF_NOTICES": "1",
                  "CLAUDE_AUTO_HANDOFF_STATE_DIR": str(self.dir), "CLAUDE_AUTO_HANDOFF_LOG": str(self.log)})
         self.assertEqual(env_out.stdout, "")
 
@@ -117,7 +117,7 @@ class MidturnTest(unittest.TestCase):
         # 1,600,000 bytes -> 400,000 tokens (passes AGY 300k & 380k levels)
         (logs_dir / "transcript_full.jsonl").write_text("m" * 1_600_000)
 
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE_AUTO_HANDOFF", "AGY_AUTO_HANDOFF"))}
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE_AUTO_HANDOFF", "AGY_AUTO_HANDOFF")) and k != "OPENBOT_AGENT_PROCESS"}
         env.update({
             "CLAUDE_AUTO_HANDOFF_STATE_DIR": str(self.dir),
             "CLAUDE_AUTO_HANDOFF_LOG": str(self.log),
@@ -142,7 +142,7 @@ class MidturnTest(unittest.TestCase):
         # 1,000,000 bytes -> 250,000 tokens (below bumped 300,000 lowest level)
         (logs_dir / "transcript_full.jsonl").write_text("m" * 1_000_000)
 
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE_AUTO_HANDOFF", "AGY_AUTO_HANDOFF"))}
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE_AUTO_HANDOFF", "AGY_AUTO_HANDOFF")) and k != "OPENBOT_AGENT_PROCESS"}
         env.update({
             "CLAUDE_AUTO_HANDOFF_STATE_DIR": str(self.dir),
             "CLAUDE_AUTO_HANDOFF_LOG": str(self.log),
@@ -167,7 +167,7 @@ class MidturnTest(unittest.TestCase):
         (conv_dir / f"{conv_id}.db").write_bytes(b"d" * 491_520)
         (conv_dir / f"{conv_id}.db-wal").write_bytes(b"w" * 491_520)
 
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE_AUTO_HANDOFF", "AGY_AUTO_HANDOFF"))}
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE_AUTO_HANDOFF", "AGY_AUTO_HANDOFF")) and k != "OPENBOT_AGENT_PROCESS"}
         env.update({
             "CLAUDE_AUTO_HANDOFF_STATE_DIR": str(self.dir),
             "CLAUDE_AUTO_HANDOFF_LOG": str(self.log),
@@ -200,7 +200,7 @@ class MidturnTest(unittest.TestCase):
         post_chk = ("a" * 12_000) + "\n"
         (logs_dir / "transcript.jsonl").write_text(pre_chk + chk + post_chk)
 
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE_AUTO_HANDOFF", "AGY_AUTO_HANDOFF"))}
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE_AUTO_HANDOFF", "AGY_AUTO_HANDOFF")) and k != "OPENBOT_AGENT_PROCESS"}
         env.update({
             "CLAUDE_AUTO_HANDOFF_STATE_DIR": str(self.dir),
             "CLAUDE_AUTO_HANDOFF_LOG": str(self.log),
@@ -308,7 +308,7 @@ class MidturnTest(unittest.TestCase):
         self.assertNotIn("end your turn", self.note(out))
 
     def run_hook_env(self, extra_env):
-        env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE_AUTO_HANDOFF")}
+        env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE_AUTO_HANDOFF") and k != "OPENBOT_AGENT_PROCESS"}
         env.update({"CLAUDE_AUTO_HANDOFF_STATE_DIR": str(self.dir), "CLAUDE_AUTO_HANDOFF_LOG": str(self.log),
                     "CLAUDE_AUTO_HANDOFF_NOTICES": "1", **extra_env})
         r = subprocess.run([sys.executable, str(HOOK)], capture_output=True, text=True, env=env, timeout=30,
@@ -330,7 +330,7 @@ class MidturnTest(unittest.TestCase):
         app_dir = self.dir / "agy-app-prog"
         logs_dir = app_dir / "brain" / conv_id / ".system_generated" / "logs"
         logs_dir.mkdir(parents=True)
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE_AUTO_HANDOFF", "AGY_AUTO_HANDOFF"))}
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE_AUTO_HANDOFF", "AGY_AUTO_HANDOFF")) and k != "OPENBOT_AGENT_PROCESS"}
         env.update({"CLAUDE_AUTO_HANDOFF_STATE_DIR": str(self.dir), "CLAUDE_AUTO_HANDOFF_LOG": str(self.log),
                     "AGY_APP_DATA_DIR": str(app_dir)})
         payload = json.dumps({"conversationId": conv_id, "workspacePaths": [str(self.dir)]})
@@ -355,7 +355,7 @@ class MidturnTest(unittest.TestCase):
         # 557,056 bytes SQLite WAL pre-allocation before transcript.jsonl exists (was 139,264 fake tokens)
         (conv_dir / f"{conv_id}.db").write_bytes(b"d" * 32_768)
         (conv_dir / f"{conv_id}.db-wal").write_bytes(b"w" * 524_288)
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE_AUTO_HANDOFF", "AGY_AUTO_HANDOFF"))}
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE_AUTO_HANDOFF", "AGY_AUTO_HANDOFF")) and k != "OPENBOT_AGENT_PROCESS"}
         env.update({"CLAUDE_AUTO_HANDOFF_STATE_DIR": str(self.dir), "CLAUDE_AUTO_HANDOFF_LOG": str(self.log),
                     "AGY_APP_DATA_DIR": str(app_dir)})
         payload = {"conversationId": conv_id, "transcriptPath": str(conv_dir / f"{conv_id}.db"), "workspacePaths": [str(self.dir)]}
@@ -373,7 +373,7 @@ class MidturnTest(unittest.TestCase):
         planner_step = json.dumps({"step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE",
                                    "input_tokens": 15_000, "cache_read_tokens": 25_000, "output_tokens": 400})
         (logs_dir / "transcript.jsonl").write_text(user_step + "\n" + planner_step + "\n")
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE_AUTO_HANDOFF", "AGY_AUTO_HANDOFF"))}
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE_AUTO_HANDOFF", "AGY_AUTO_HANDOFF")) and k != "OPENBOT_AGENT_PROCESS"}
         env.update({"CLAUDE_AUTO_HANDOFF_STATE_DIR": str(self.dir), "CLAUDE_AUTO_HANDOFF_LOG": str(self.log),
                     "AGY_APP_DATA_DIR": str(app_dir)})
         payload = {"conversationId": conv_id, "workspacePaths": [str(self.dir)]}
@@ -393,7 +393,7 @@ class MidturnTest(unittest.TestCase):
         planner_step = json.dumps({"step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE",
                                    "input_tokens": 100_000, "cache_read_tokens": 80_000, "output_tokens": 500})
         (logs_dir / "transcript.jsonl").write_text(sys_step + "\n" + planner_step + "\n")
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE_AUTO_HANDOFF", "AGY_AUTO_HANDOFF"))}
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE_AUTO_HANDOFF", "AGY_AUTO_HANDOFF")) and k != "OPENBOT_AGENT_PROCESS"}
         env.update({"CLAUDE_AUTO_HANDOFF_STATE_DIR": str(self.dir), "CLAUDE_AUTO_HANDOFF_LOG": str(self.log),
                     "AGY_APP_DATA_DIR": str(app_dir)})
         payload = {"conversationId": conv_id, "workspacePaths": [str(self.dir)]}
@@ -414,15 +414,30 @@ class MidturnTest(unittest.TestCase):
         self.assertIsNotNone(out)
         self.assertIn("330000", out["hookSpecificOutput"]["additionalContext"])
 
-    def run_agy(self, nbytes):
+    def test_openbot_agent_process_is_a_noop_past_every_level(self):
+        self.write(600_000)
+        self.assertIsNone(self.run_hook_env({"OPENBOT_AGENT_PROCESS": "1"}))
+        self.assertFalse(self.log.exists())
+
+    def test_openbot_agent_process_unset_or_zero_still_notes(self):
+        self.write(600_000)
+        self.assertIn("600000", self.note(self.run_hook_env({"OPENBOT_AGENT_PROCESS": "0"})))
+        self.session = f"t-{uuid.uuid4().hex}"
+        self.assertIn("600000", self.note(self.run_hook_env({"OPENBOT_AGENT_PROCESS": ""})))
+
+    def test_openbot_agent_process_agy_emits_empty_object(self):
+        self.assertEqual(self.run_agy(2_400_000, {"OPENBOT_AGENT_PROCESS": "1"}), {})
+        self.assertFalse(self.log.exists())
+
+    def run_agy(self, nbytes, extra_env=None):
         conv_id = f"agy-c-{uuid.uuid4().hex}"
         app_dir = self.dir / "agy-app-c"
         logs_dir = app_dir / "brain" / conv_id / ".system_generated" / "logs"
         logs_dir.mkdir(parents=True)
         (logs_dir / "transcript_full.jsonl").write_text("m" * nbytes)
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE_AUTO_HANDOFF", "AGY_AUTO_HANDOFF"))}
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE_AUTO_HANDOFF", "AGY_AUTO_HANDOFF")) and k != "OPENBOT_AGENT_PROCESS"}
         env.update({"CLAUDE_AUTO_HANDOFF_STATE_DIR": str(self.dir), "CLAUDE_AUTO_HANDOFF_LOG": str(self.log),
-                    "AGY_APP_DATA_DIR": str(app_dir)})
+                    "AGY_APP_DATA_DIR": str(app_dir), **(extra_env or {})})
         payload = {"conversationId": conv_id, "workspacePaths": [str(self.dir)]}
         r = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(payload), capture_output=True,
                            text=True, env=env, timeout=30)

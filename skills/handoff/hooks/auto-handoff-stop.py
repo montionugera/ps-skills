@@ -19,6 +19,8 @@
 #       minimum active session growth before auto-handoff fires (default 100000)
 #   CLAUDE_AUTO_HANDOFF=0 / AGY_AUTO_HANDOFF=0
 #       disable entirely
+#   OPENBOT_AGENT_PROCESS (set, not 0)
+#       disable: OpenBot agents manage their own compaction and reloads
 #   CLAUDE_AUTO_HANDOFF_REFIRE_STEP
 #       remind again after this much growth past the last fire (default 25000)
 #   CLAUDE_AUTO_HANDOFF_NOTICES=1 / AGY_AUTO_HANDOFF_NOTICES=1
@@ -156,7 +158,11 @@ def main():
 
     is_agy = is_agy_payload(data)
 
-    if os.environ.get("CLAUDE_AUTO_HANDOFF") == "0" or (is_agy and os.environ.get("AGY_AUTO_HANDOFF") == "0"):
+    if (
+        os.environ.get("CLAUDE_AUTO_HANDOFF") == "0"
+        or (is_agy and os.environ.get("AGY_AUTO_HANDOFF") == "0")
+        or os.environ.get("OPENBOT_AGENT_PROCESS", "0") not in ("", "0")
+    ):
         emit_noop(is_agy)
         return
 

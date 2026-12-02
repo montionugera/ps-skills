@@ -17,6 +17,8 @@
 # Env:
 #   CLAUDE_AUTO_HANDOFF=0 / AGY_AUTO_HANDOFF=0
 #       disable (same switch as the Stop hook)
+#   OPENBOT_AGENT_PROCESS (set, not 0)
+#       disable: OpenBot agents manage their own compaction and reloads
 #   CLAUDE_AUTO_HANDOFF_MIDTURN_LEVELS / AGY_AUTO_HANDOFF_MIDTURN_LEVELS
 #       comma list of token levels (default 320000,400000,480000,560000 for Claude;
 #       300000,380000,460000,520000 for AGY)
@@ -128,6 +130,10 @@ def main():
     is_agy = is_agy_payload(data)
     if is_agy and os.environ.get("AGY_AUTO_HANDOFF") == "0":
         print("{}")
+        return
+    if os.environ.get("OPENBOT_AGENT_PROCESS", "0") not in ("", "0"):
+        if is_agy:
+            print("{}")
         return
 
     if data.get("agent_id") or data.get("parentConversationId"):
