@@ -922,3 +922,72 @@ def test_ship_passes_pre_sha_as_psrw_gate_base_on_release_reverify(
     assert len(lines) == 2
     assert lines[0].endswith(":unset")
     assert lines[1] == f"_release:{pre_sha}"
+
+
+def test_ship_skips_second_gate1_when_merged_tree_matches_feature_tree(
+    tmp_repo_with_release: Path, fixed_owner: str, tmp_path: Path, monkeypatch, capsys
+):
+    monkeypatch.delenv("PSRW_ALWAYS_DOUBLE_GATE", raising=False)
+    runs_log = tmp_path / "gate-runs.txt"
+    _scaffold_precheck(
+        tmp_repo_with_release,
+        f'#!/bin/sh\necho "$(basename "$PWD")" >> "{runs_log}"\nexit 0\n',
+    )
+    new_release(tmp_repo_with_release, version="1.1")
+    idea = new_idea(tmp_repo_with_release, title="Fast-forward feature")
+    feat = promote_idea_to_refined(tmp_repo_with_release, idea["id"], allow_empty_spec=True)
+    claim = claim_feature(tmp_repo_with_release, feat["id"], owner=fixed_owner)
+    wt = Path(claim["worktree"])
+
+    # Sync feature branch with release/1.1 so merging feat -> release produces
+    # the exact same tree SHA as the feature worktree.
+    subprocess.run(["git", "merge", "--no-edit", "release/1.1"], cwd=wt, check=True, capture_output=True)
+    (wt / "ff_feature.txt").write_text("fast-forward\n")
+    subprocess.run(["git", "add", "."], cwd=wt, check=True)
+    subprocess.run(["git", "commit", "-m", "feat: add ff_feature"], cwd=wt, check=True, capture_output=True)
+
+    ship_current_work(wt)
+    runs = runs_log.read_text().strip().splitlines()
+    assert len(runs) == 1
+    assert runs[0] == wt.name
+    assert "Gate 1 post-merge skipped" in capsys.readouterr().out
+    assert (tmp_repo_with_release / ".claude" / "worktrees" / "_release" / "ff_feature.txt").exists()
+
+
+def test_ship_runs_second_gate1_on_divergent_merge_and_when_forced(
+    tmp_repo_with_release: Path, fixed_owner: str, tmp_path: Path, monkeypatch
+):
+    runs_log = tmp_path / "gate-runs.txt"
+    _scaffold_precheck(
+        tmp_repo_with_release,
+        f'#!/bin/sh\necho "$(basename "$PWD")" >> "{runs_log}"\nexit 0\n',
+    )
+    new_release(tmp_repo_with_release, version="1.1")
+    idea1 = new_idea(tmp_repo_with_release, title="Divergent feature")
+    feat1 = promote_idea_to_refined(tmp_repo_with_release, idea1["id"], allow_empty_spec=True)
+    claim1 = claim_feature(tmp_repo_with_release, feat1["id"], owner=fixed_owner)
+    wt1 = Path(claim1["worktree"])
+    (wt1 / "div.txt").write_text("div\n")
+    subprocess.run(["git", "add", "."], cwd=wt1, check=True)
+    subprocess.run(["git", "commit", "-m", "feat: divergent"], cwd=wt1, check=True, capture_output=True)
+
+    # Without syncing release/1.1 into wt1, release/1.1 has catalog/release commits
+    # that wt1 lacks, so merged tree != feature tree -> Gate 1 MUST run twice.
+    monkeypatch.delenv("PSRW_ALWAYS_DOUBLE_GATE", raising=False)
+    ship_current_work(wt1)
+    assert len(runs_log.read_text().strip().splitlines()) == 2
+
+    # Even on an identical-tree FF merge, PSRW_ALWAYS_DOUBLE_GATE=1 forces Gate 1 twice.
+    runs_log.write_text("")
+    idea2 = new_idea(tmp_repo_with_release, title="Forced double gate feature")
+    feat2 = promote_idea_to_refined(tmp_repo_with_release, idea2["id"], allow_empty_spec=True)
+    claim2 = claim_feature(tmp_repo_with_release, feat2["id"], owner=fixed_owner)
+    wt2 = Path(claim2["worktree"])
+    subprocess.run(["git", "merge", "--no-edit", "release/1.1"], cwd=wt2, check=True, capture_output=True)
+    (wt2 / "forced.txt").write_text("forced\n")
+    subprocess.run(["git", "add", "."], cwd=wt2, check=True)
+    subprocess.run(["git", "commit", "-m", "feat: forced"], cwd=wt2, check=True, capture_output=True)
+
+    monkeypatch.setenv("PSRW_ALWAYS_DOUBLE_GATE", "1")
+    ship_current_work(wt2)
+    assert len(runs_log.read_text().strip().splitlines()) == 2

@@ -59,29 +59,65 @@ run_slot() {
   fi
 }
 
+# ---- scope classification (fail-closed) --------------------------------------
+GATE_FULL_MODE=1
+GATE_DOCS_ONLY=0
+GATE_RUN_VAULT_ENGINE=1
+GATE_RUN_PYTHON=1
+GATE_RUN_REACT=1
+GATE_REASON="fail-closed default"
+if [ -f scripts/gate_scope.py ]; then
+  if scope_out="$(python3 scripts/gate_scope.py --shell)"; then
+    eval "$scope_out"
+  else
+    echo "⚠️  gate_scope.py failed — failing closed to full Gate 1 scope" >&2
+  fi
+fi
+
+if [ "$GATE_DOCS_ONLY" -eq 1 ]; then
+  python3 scripts/gate_scope.py --run-docs-fast-path
+  echo "Gate 1: ok (docs/config fast path)"
+  exit 0
+fi
+
 # ---- slots -------------------------------------------------------------------
 
 # SLOT 1 - build / typecheck (e.g. `pnpm build && pnpm check`, `go vet ./...`, `mypy app`)
 slot_build_typecheck() {
-  python3 -m compileall -q engine tests
-  cd tools/vault-engine
-  go vet ./...
-  unformatted="$(gofmt -l .)"
-  if [ -n "$unformatted" ]; then
-    echo "gofmt needed on:"
-    echo "$unformatted"
-    return 1
+  if [ "$GATE_RUN_PYTHON" -eq 1 ]; then
+    python3 -m compileall -q engine tests scripts
+  else
+    echo "⏭️  python compileall skipped ($GATE_REASON)"
+  fi
+  if [ "$GATE_RUN_VAULT_ENGINE" -eq 1 ]; then
+    (
+      cd tools/vault-engine
+      go vet ./...
+      unformatted="$(gofmt -l .)"
+      if [ -n "$unformatted" ]; then
+        echo "gofmt needed on:"
+        echo "$unformatted"
+        return 1
+      fi
+    )
+  else
+    echo "⏭️  vault-engine go vet/gofmt skipped ($GATE_REASON)"
   fi
 }
 
 # SLOT 2 - unit tests (e.g. `pnpm test:unit`, `pytest -q`, `go test ./...`)
 slot_unit_tests() {
   # Only the suites that finish in seconds. The release tool's Python tests
-  # (about 8 minutes) and pkg/vaultsync (about 7 minutes) run in Gate 2
-  # (integration.sh), because `psrw ship` runs this script twice per merge.
-  cd tools/vault-engine
-  pkgs="$(go list ./... | grep -v '/pkg/vaultsync$')"
-  go test -count=1 $pkgs
+  # and pkg/vaultsync run in Gate 2 (integration.sh).
+  if [ "$GATE_RUN_VAULT_ENGINE" -eq 1 ]; then
+    (
+      cd tools/vault-engine
+      pkgs="$(go list ./... | grep -v '/pkg/vaultsync$')"
+      go test -count=1 $pkgs
+    )
+  else
+    echo "⏭️  vault-engine unit tests skipped ($GATE_REASON)"
+  fi
 }
 
 # SLOT 3 - fast static UI checks: lint for controls that cannot be clicked
