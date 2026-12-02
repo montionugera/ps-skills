@@ -23,7 +23,7 @@ The **Handoff** skill solves this by:
 
 ### Auto-Trigger
 
-A Claude Code Stop hook runs this skill end to end once context reaches `CLAUDE_AUTO_HANDOFF_THRESHOLD` / `AGY_AUTO_HANDOFF_THRESHOLD` (default `320000` for Claude, `380000` for AGY; hard cap `480000` for Claude, `520000` for AGY; min work delta `100000`; disable with `CLAUDE_AUTO_HANDOFF=0` or `AGY_AUTO_HANDOFF=0`). It waits for a safe point, and AGY has equivalent native hooks. Read [`references/auto-handoff-hooks.md`](references/auto-handoff-hooks.md) only when installing or debugging them.
+A Claude Code Stop hook runs this skill end to end once context reaches `CLAUDE_AUTO_HANDOFF_THRESHOLD` / `AGY_AUTO_HANDOFF_THRESHOLD` (default `320000` for Claude, `380000` for AGY; hard cap `480000` for Claude, `520000` for AGY; min work delta `100000`; disable with `CLAUDE_AUTO_HANDOFF=0` or `AGY_AUTO_HANDOFF=0`; OpenBot agents with `OPENBOT_AGENT_PROCESS` set are skipped). It waits for a safe point, and AGY has equivalent native hooks. Read [`references/auto-handoff-hooks.md`](references/auto-handoff-hooks.md) only when installing or debugging them.
 
 ---
 

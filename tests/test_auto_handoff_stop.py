@@ -27,7 +27,7 @@ LAUNCH_BASH = "Command running in " + "background with ID: bj91cspfy. Output is 
 MOVED_BASH = "Command did not complete within its 600s timeout and was moved to the " + "background (ID: b8kyw9n9a)."
 
 # Keep the temp repo and the hook's own git call away from the developer's git setup.
-GIT_ENV = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+GIT_ENV = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") and k != "OPENBOT_AGENT_PROCESS"}
 GIT_ENV.update({"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"})
 
 
@@ -209,6 +209,31 @@ class AutoHandoffStopTest(unittest.TestCase):
 
     def test_disabled(self):
         self.assertIsNone(self.run_hook(600_000, env={"CLAUDE_AUTO_HANDOFF": "0"}))
+
+    def test_openbot_agent_process_is_a_noop_past_the_hard_cap(self):
+        self.assertIsNone(self.run_hook(600_000, env={"OPENBOT_AGENT_PROCESS": "1"}))
+        self.assertFalse(self.flag.exists())
+        self.assertEqual(self.read_log(), [])
+
+    def test_openbot_agent_process_unset_or_zero_still_fires(self):
+        self.assertFires(self.run_hook(600_000, env={"OPENBOT_AGENT_PROCESS": "0"}))
+        self.flag.unlink()
+        self.assertFires(self.run_hook(600_000, env={"OPENBOT_AGENT_PROCESS": ""}))
+
+    def test_openbot_agent_process_agy_stop_emits_empty_object(self):
+        conv_id = f"agy-openbot-{uuid.uuid4().hex}"
+        app_dir = Path(self.tmp.name) / "agy-app-openbot"
+        logs_dir = app_dir / "brain" / conv_id / ".system_generated" / "logs"
+        logs_dir.mkdir(parents=True)
+        (logs_dir / "transcript_full.jsonl").write_text("x" * 2_400_000)
+        payload = {"conversationId": conv_id, "terminationReason": "NO_TOOL_CALL", "fullyIdle": True,
+                   "workspacePaths": [str(self.repo)]}
+        out = self.run_hook_raw(json.dumps(payload),
+                                env={"AGY_APP_DATA_DIR": str(app_dir), "OPENBOT_AGENT_PROCESS": "1"})
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(json.loads(out.stdout), {})
+        self.assertFalse((self.state_dir / f"agy-auto-handoff-{conv_id}.flag").exists())
+        self.assertEqual(self.read_log(), [])
 
     def test_notices_off_by_default_writes_log_and_emits_nothing_new(self):
         # Over threshold, but background task running: safe point not reached.
