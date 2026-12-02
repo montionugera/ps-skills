@@ -570,5 +570,14 @@
     "claimed_at": "2026-12-02T06:32:31.420592+00:00",
     "shipped_at": "2026-12-02T06:38:27.149136+00:00",
     "shipped_sha": "e078f6b4f023bd2cc664cb26f42754a7e0e6f8b2"
+  },
+  {
+    "id": "F-046",
+    "title": "Wave-team and psrw init adversarial audit fixes",
+    "from_idea": "I-062",
+    "created_at": "2026-12-02T06:58:37.072714+00:00",
+    "claimed_by": null,
+    "status": "open",
+    "release_version": null
   }
 ]
