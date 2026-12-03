@@ -2,3 +2,6 @@
 - main CI red since 72a69ea: test_handoff_bash_guard, test_jev_gate and the ps-release-workflow engine job fail on GitHub; test_agent_concurrency_guard::test_swap_deny_beats_everything fails locally (2026-11-15).
 - dispatch batch report stops at 15 lines, so items past #14 of a big batch never show their status (2026-11-15).
 - dispatch tests still write throwaway jobs (task "x") into the real ~/.local/state/dispatch/jobs, so `--status` shows them as real failures (2026-11-15).
+- psrw gc S5 matches an allowlist name at ANY path depth, so `.idea/shelf/*` (JetBrains shelved changes) or files under a nested `builds/` dir are destroyed on removal; consider root-only `builds` and excluding `.idea/shelf` (2026-12-03).
+- psrw gc lock serializes gc vs ship teardown only: `psrw claim` and reconcile's duplicate-worktree removal don't take gc_lock_key, and a process entering after the lsof check still races `git worktree remove --force` (2026-12-03).
+- has_running_process_in is fail-closed on a nonzero lsof exit; unverified on Linux non-root, where other users' cwds show as `/proc/N/cwd (readlink: Permission denied)` and are invisible (2026-12-03).
