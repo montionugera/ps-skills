@@ -160,14 +160,16 @@ def test_gc_apply_force_rechecks_container_mount_inside_lock(
     """L2 is re-checked inside the lock too, so --force on a dirty mounted worktree keeps it."""
     feat, wt = _setup_shipped_worktree(tmp_repo_with_release, fixed_owner)
     (wt / "scratch.txt").write_text("dirty")
-    monkeypatch.setattr(worktree_gc, "has_running_process_in", lambda p, **kw: False)
-    monkeypatch.setattr(worktree_gc, "is_container_mounting", lambda p: True)
+    monkeypatch.setattr(worktree_gc, "liveness_refusal", lambda p, **kw: None)
+    monkeypatch.setattr(gc_mod, "liveness_refusal", lambda p, **kw: worktree_gc.L2_REASON)
     monkeypatch.chdir(tmp_repo_with_release)
     monkeypatch.setattr(sys, "argv", ["psrw-gc", "--apply", "--force", "--idle-hours", "0"])
 
     assert gc_main() == 1
     assert wt.is_dir()
-    assert worktree_gc.L2_REASON in "".join(capsys.readouterr())
+    captured = capsys.readouterr()
+    assert "REMOVE (FORCED)" in captured.out
+    assert "Skipping" in captured.err and worktree_gc.L2_REASON in captured.err
 
 
 @pytest.mark.skipif(__import__("shutil").which("lsof") is None, reason="needs lsof")
@@ -183,3 +185,43 @@ def test_gc_from_a_shell_inside_the_worktree_keeps_it(tmp_repo_with_release: Pat
     assert wt.is_dir(), cp.stdout + cp.stderr
     assert cp.returncode == 0
     assert "L1:" in cp.stdout and "lsof" not in cp.stderr
+
+
+def _detach(wt: Path) -> None:
+    subprocess.run(["git", "checkout", "-q", "--detach"], cwd=wt, check=True)
+
+
+def _git_op(op: str):
+    def apply(wt: Path) -> None:
+        gitdir = Path(subprocess.check_output(["git", "rev-parse", "--absolute-git-dir"], cwd=wt, text=True).strip())
+        (gitdir / op).write_text("0" * 40)
+    return apply
+
+
+@pytest.mark.parametrize("mode", [["--apply"], ["--dry-run"]])
+@pytest.mark.parametrize("hazard, busy, reason", [
+    (_git_op("MERGE_HEAD"), False, "S6:"),
+    (_git_op("REBASE_HEAD"), False, "S6:"),
+    (_git_op("REVERT_HEAD"), False, "S6:"),
+    (lambda wt: subprocess.run(["git", "worktree", "lock", str(wt)], cwd=wt, check=True), False, "S7:"),
+    (_detach, False, "S8:"),
+    (lambda wt: None, "process", "L1:"),
+    (lambda wt: None, "container", "L2:"),
+])
+def test_gc_force_never_overrides_non_overridable_check_on_dirty_worktree(
+    tmp_repo_with_release: Path, fixed_owner: str, monkeypatch, capsys, mode, hazard, busy, reason
+):
+    """--force overrides S4/S5/L3 only: a dirty worktree that also trips S6/S8/L1 stays KEEP."""
+    feat, wt = _setup_shipped_worktree(tmp_repo_with_release, fixed_owner)
+    (wt / "scratch.txt").write_text("dirty")
+    hazard(wt)
+    monkeypatch.setattr(worktree_gc, "has_running_process_in", lambda p, **kw: busy == "process")
+    monkeypatch.setattr(worktree_gc, "is_container_mounting", lambda p: busy == "container")
+    monkeypatch.chdir(tmp_repo_with_release)
+    monkeypatch.setattr(sys, "argv", ["psrw-gc", "--force", "--idle-hours", "0", *mode])
+
+    assert gc_main() == 0
+    out = capsys.readouterr().out
+    assert "FORCED" not in out and "Removed worktree" not in out
+    assert "KEEP" in out and reason in out
+    assert wt.is_dir()
