@@ -6,7 +6,10 @@ from pathlib import Path
 
 import pytest
 
+from lib import worktree_gc
+from scripts import gc_worktrees as gc_mod
 from scripts.gc_worktrees import collect_worktree_status, main as gc_main
+from tests._helpers import gc_lock_held
 from scripts.init_work_new_release import new_release
 from scripts.new_idea import new_idea
 from scripts.promote_idea_to_refined import promote_idea_to_refined
@@ -124,3 +127,59 @@ def test_gc_json_output(tmp_repo_with_release: Path, fixed_owner: str, monkeypat
     assert len(items) == 1
     assert items[0]["feature"] == feat["id"]
     assert items[0]["verdict"] == "remove"
+
+
+@pytest.mark.parametrize("extra", [[], ["--force"]])
+def test_gc_apply_rechecks_process_inside_lock(
+    tmp_repo_with_release: Path, fixed_owner: str, monkeypatch, capsys, extra
+):
+    """A process that enters the worktree after the report but before the lock keeps it."""
+    feat, wt = _setup_shipped_worktree(tmp_repo_with_release, fixed_owner)
+    monkeypatch.setattr(worktree_gc, "liveness_refusal", lambda p, **kw: None)
+    lock_seen = []
+
+    def entered_late(p: Path, **kw):
+        lock_seen.append(gc_lock_held(tmp_repo_with_release, p))
+        return worktree_gc.L1_REASON
+
+    monkeypatch.setattr(gc_mod, "liveness_refusal", entered_late)
+    monkeypatch.chdir(tmp_repo_with_release)
+    monkeypatch.setattr(sys, "argv", ["psrw-gc", "--apply", "--idle-hours", "0", *extra])
+
+    assert gc_main() == 1
+    captured = capsys.readouterr()
+    assert "REMOVE" in captured.out
+    assert "Skipping" in captured.err and worktree_gc.L1_REASON in captured.err
+    assert lock_seen == [True]
+    assert wt.is_dir()
+
+
+def test_gc_apply_force_rechecks_container_mount_inside_lock(
+    tmp_repo_with_release: Path, fixed_owner: str, monkeypatch, capsys
+):
+    """L2 is re-checked inside the lock too, so --force on a dirty mounted worktree keeps it."""
+    feat, wt = _setup_shipped_worktree(tmp_repo_with_release, fixed_owner)
+    (wt / "scratch.txt").write_text("dirty")
+    monkeypatch.setattr(worktree_gc, "has_running_process_in", lambda p, **kw: False)
+    monkeypatch.setattr(worktree_gc, "is_container_mounting", lambda p: True)
+    monkeypatch.chdir(tmp_repo_with_release)
+    monkeypatch.setattr(sys, "argv", ["psrw-gc", "--apply", "--force", "--idle-hours", "0"])
+
+    assert gc_main() == 1
+    assert wt.is_dir()
+    assert worktree_gc.L2_REASON in "".join(capsys.readouterr())
+
+
+@pytest.mark.skipif(__import__("shutil").which("lsof") is None, reason="needs lsof")
+def test_gc_from_a_shell_inside_the_worktree_keeps_it(tmp_repo_with_release: Path, fixed_owner: str):
+    """Real processes: shell (cwd = worktree) -> psrw -> gc script. Only gc and its
+    parent psrw are skipped; the shell is a live session, so --apply must keep it."""
+    feat, wt = _setup_shipped_worktree(tmp_repo_with_release, fixed_owner)
+    psrw = Path(gc_mod.__file__).resolve().parent.parent / "bin" / "psrw"
+    cp = subprocess.run(
+        ["sh", "-c", f'"{psrw}" gc --apply --idle-hours 0 --repo "{tmp_repo_with_release}"; exit $?'],
+        cwd=wt, capture_output=True, text=True,
+    )
+    assert wt.is_dir(), cp.stdout + cp.stderr
+    assert cp.returncode == 0
+    assert "L1:" in cp.stdout and "lsof" not in cp.stderr

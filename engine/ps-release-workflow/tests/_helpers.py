@@ -8,3 +8,18 @@ def git(cwd: Path, *args: str) -> str:
     cp = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)
     assert cp.returncode == 0, f"git {' '.join(args)} failed: {cp.stderr}"
     return cp.stdout.strip()
+
+
+def gc_lock_held(repo: Path, wt: Path) -> bool:
+    """True if the per-worktree gc lock is currently held (flock conflicts per open file)."""
+    import fcntl
+    from lib.state import _lock_path
+    from lib.worktree_gc import gc_lock_key
+
+    with open(_lock_path(gc_lock_key(repo, wt)), "a+") as fh:
+        try:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+        return False

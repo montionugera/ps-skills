@@ -40,7 +40,7 @@ from lib.repo import find_repo_root, is_ps_release_workflow_repo
 from lib.shipped_unmerged import unmerged_commits, unmerged_warning
 from lib.slug import slugify
 from lib.state import file_lock, mutate_state
-from lib.worktree_gc import removable
+from lib.worktree_gc import gc_lock_key, liveness_refusal, removable
 
 
 class DirtyTreeError(Exception): pass
@@ -129,19 +129,30 @@ def _find_marker(worktree: Path) -> dict:
 
 def teardown_worktree(repo: Path, wt: Path, feature_id: str) -> tuple[bool, str]:
     """Teardown a shipped feature worktree if all safety checks pass."""
-    ok, reason = removable(repo, wt, skip_liveness=True)
-    if not ok:
-        return False, reason
-    try:
-        git_run(repo, "worktree", "remove", "--force", str(wt))
+    with file_lock(gc_lock_key(repo, wt)):
+        ok, reason = removable(repo, wt, skip_liveness=True)
+        if not ok:
+            return False, reason
+        try:
+            own = Path.cwd().resolve().is_relative_to(Path(wt).resolve())
+        except OSError:
+            own = False
+        live = liveness_refusal(wt, exclude_ancestors=own)
+        if live:
+            return False, live
+        try:
+            git_run(repo, "worktree", "remove", "--force", str(wt))
+        except GitError as e:
+            return False, str(e)
         claims_file = repo / ".claude" / "state" / "claims.json"
         def drop(claims: dict) -> dict:
             claims.pop(feature_id, None)
             return claims
-        mutate_state(claims_file, drop, default={})
+        try:
+            mutate_state(claims_file, drop, default={})
+        except Exception as e:
+            print(f"⚠️  Removed {wt.name} but could not drop claim {feature_id}: {e}", file=sys.stderr)
         return True, "removed"
-    except GitError as e:
-        return False, str(e)
 
 
 def ship_current_work(

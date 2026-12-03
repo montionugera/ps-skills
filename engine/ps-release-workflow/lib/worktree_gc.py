@@ -6,6 +6,7 @@ import fnmatch
 import json
 import os
 import subprocess
+import sys
 import time
 from pathlib import Path
 from typing import Optional, Tuple
@@ -56,7 +57,19 @@ DEFAULT_ALLOWLIST = {
     "cover.out",
     "*.html",
     "*.tsbuildinfo",
+    ".idea",
+    "target-agy",
+    "builds",
+    "studio-cache",
 }
+
+L1_REASON = "L1: an active process has its current working directory inside worktree"
+L2_REASON = "L2: an active container mounts this worktree"
+
+
+def gc_lock_key(repo: Path, wt: Path) -> Path:
+    """Per-worktree lock key shared by `psrw gc --apply` and ship's teardown."""
+    return Path(repo).resolve() / ".claude" / "state" / f"gc-{Path(wt).name}.lock"
 
 
 def get_worktree_gitdir(wt: Path) -> Optional[Path]:
@@ -110,25 +123,70 @@ def is_worktree_locked(repo: Path, wt: Path) -> bool:
     return False
 
 
-def has_running_process_in(wt: Path) -> bool:
-    """L1: Return True if any active process has cwd under wt (excluding self/ancestors)."""
+def has_running_process_in(wt: Path, *, exclude_ancestors: bool = False) -> bool:
+    """L1: True if a process other than this one or its parent has cwd under wt.
+
+    exclude_ancestors also skips the whole ancestor chain: only for tearing down
+    the caller's own worktree (shell -> psrw -> ship run from inside it), never
+    for other worktrees, where an ancestor sitting there is a live session.
+    lsof runs from / so it never reports itself. Fails closed: if lsof cannot
+    run, errors, or lists no processes at all, the worktree is treated as in use.
+    """
     try:
         cp = subprocess.run(
-            ["lsof", "-a", "-d", "cwd", "-Fn"],
+            ["lsof", "-a", "-d", "cwd", "-R", "-FpRn"],
+            cwd="/",  # else lsof, our child, would report its own inherited cwd
             capture_output=True,
             text=True,
             check=False,
             timeout=5,
         )
-        wt_str = str(wt.resolve())
-        for line in cp.stdout.splitlines():
-            if line.startswith("n/"):
-                cwd_path = line[1:].strip()
-                if cwd_path == wt_str or cwd_path.startswith(wt_str + "/"):
-                    return True
-    except Exception:
-        pass
-    return False
+    except (OSError, subprocess.SubprocessError) as e:
+        print(f"psrw: lsof failed ({e}); treating {wt} as in use", file=sys.stderr)
+        return True
+
+    parents: dict[int, int] = {}
+    cwds: list[tuple[int, str]] = []
+    pid = None
+    for line in cp.stdout.splitlines():
+        tag, val = line[:1], line[1:]
+        try:
+            if tag == "p":
+                pid = int(val)
+            elif tag == "R" and pid is not None:
+                parents[pid] = int(val)
+            elif tag == "n" and pid is not None:
+                cwds.append((pid, val))
+        except ValueError:
+            cwds = []
+            break
+    if cp.returncode != 0 or not cwds:
+        print(f"psrw: lsof exited {cp.returncode} with no usable output; treating {wt} as in use",
+              file=sys.stderr)
+        return True
+
+    excluded = {os.getpid(), os.getppid()}
+    if exclude_ancestors:
+        cur = parents.get(os.getppid(), 0)
+        while cur > 1 and cur not in excluded:
+            excluded.add(cur)
+            cur = parents.get(cur, 0)
+
+    wt_str = str(Path(wt).resolve())
+    return any(
+        p not in excluded and (path == wt_str or path.startswith(wt_str + "/"))
+        for p, path in cwds
+    )
+
+
+def liveness_refusal(wt: Path, *, exclude_ancestors: bool = False) -> Optional[str]:
+    """L1 + L2 reason if wt is in use, else None. Callers hold gc_lock_key(wt), which
+    serializes gc and teardown but cannot stop a new process entering wt afterwards."""
+    if has_running_process_in(wt, exclude_ancestors=exclude_ancestors):
+        return L1_REASON
+    if is_container_mounting(wt):
+        return L2_REASON
+    return None
 
 
 def is_container_mounting(wt: Path) -> bool:
@@ -310,13 +368,10 @@ def removable(
 
     # Liveness checks (L1, L2, L3)
     if not skip_liveness:
-        # L1: Process cwd
-        if has_running_process_in(wt):
-            return False, "L1: an active process has its current working directory inside worktree"
-
-        # L2: Container mount
-        if is_container_mounting(wt):
-            return False, "L2: an active container mounts this worktree"
+        # L1: Process cwd, L2: Container mount
+        live = liveness_refusal(wt)
+        if live:
+            return False, live
 
         # L3: Idle window
         if idle_window_hours > 0:
