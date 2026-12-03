@@ -14,11 +14,10 @@ from lib.release_freeze import is_release_frozen
 from lib.repo import find_repo_root, is_ps_release_workflow_repo
 from lib.state import file_lock, mutate_state
 from lib.worktree_gc import (
-    L1_REASON,
     gc_lock_key,
     get_working_feature_marker,
     get_worktree_gitdir,
-    has_running_process_in,
+    liveness_refusal,
     removable,
 )
 
@@ -149,8 +148,9 @@ def main() -> int:
                 print(f"⚠️  Skipping {item['name']}: condition changed inside lock ({reason})", file=sys.stderr)
                 failed_count += 1
                 continue
-            if has_running_process_in(wt_path):
-                print(f"⚠️  Skipping {item['name']}: {L1_REASON}", file=sys.stderr)
+            live = liveness_refusal(wt_path)
+            if live:
+                print(f"⚠️  Skipping {item['name']}: {live}", file=sys.stderr)
                 failed_count += 1
                 continue
 
@@ -167,8 +167,10 @@ def main() -> int:
                         return claims
                     try:
                         mutate_state(claims_file, drop, default={})
-                    except Exception:
-                        pass
+                    except Exception as e:
+                        print(f"⚠️  Removed {item['name']} but could not drop claim {item['feature']}: {e}",
+                              file=sys.stderr)
+                        failed_count += 1
             except GitError as e:
                 print(f"❌ Failed to remove {item['name']}: {e}", file=sys.stderr)
                 failed_count += 1

@@ -40,7 +40,7 @@ from lib.repo import find_repo_root, is_ps_release_workflow_repo
 from lib.shipped_unmerged import unmerged_commits, unmerged_warning
 from lib.slug import slugify
 from lib.state import file_lock, mutate_state
-from lib.worktree_gc import L1_REASON, gc_lock_key, has_running_process_in, removable
+from lib.worktree_gc import gc_lock_key, liveness_refusal, removable
 
 
 class DirtyTreeError(Exception): pass
@@ -133,8 +133,13 @@ def teardown_worktree(repo: Path, wt: Path, feature_id: str) -> tuple[bool, str]
         ok, reason = removable(repo, wt, skip_liveness=True)
         if not ok:
             return False, reason
-        if has_running_process_in(wt):
-            return False, L1_REASON
+        try:
+            own = Path.cwd().resolve().is_relative_to(Path(wt).resolve())
+        except OSError:
+            own = False
+        live = liveness_refusal(wt, exclude_ancestors=own)
+        if live:
+            return False, live
         try:
             git_run(repo, "worktree", "remove", "--force", str(wt))
             claims_file = repo / ".claude" / "state" / "claims.json"

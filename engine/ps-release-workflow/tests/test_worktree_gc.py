@@ -234,12 +234,26 @@ def _rec(pid: int, ppid: int, cwd: str) -> str:
     return f"p{pid}\nR{ppid}\nfcwd\nn{cwd}\n"
 
 
-def test_lsof_ignores_self_parent_and_ancestors(tmp_path: Path, monkeypatch):
+def test_lsof_ignores_self_and_parent_but_not_grandparent_by_default(tmp_path: Path, monkeypatch):
+    """gc run from a shell inside the worktree must keep it: the shell is a live session."""
     wt = tmp_path.resolve() / "wt"
     me, parent, grand = os.getpid(), os.getppid(), 999_991
-    out = _rec(me, parent, str(wt)) + _rec(parent, grand, f"{wt}/sub") + _rec(grand, 1, str(wt)) + _rec(1, 0, "/")
-    _fake_lsof(monkeypatch, out)
+    selfish = _rec(me, parent, str(wt)) + _rec(parent, grand, f"{wt}/sub") + _rec(1, 0, "/")
+    _fake_lsof(monkeypatch, selfish + _rec(grand, 1, "/elsewhere"))
     assert has_running_process_in(wt) is False
+    _fake_lsof(monkeypatch, selfish + _rec(grand, 1, str(wt)))
+    assert has_running_process_in(wt) is True
+
+
+def test_lsof_exclude_ancestors_skips_whole_chain_only(tmp_path: Path, monkeypatch):
+    wt = tmp_path.resolve() / "wt"
+    me, parent, grand, great = os.getpid(), os.getppid(), 999_991, 999_990
+    chain = (_rec(me, parent, str(wt)) + _rec(parent, grand, f"{wt}/sub")
+             + _rec(grand, great, str(wt)) + _rec(great, 1, str(wt)) + _rec(1, 0, "/"))
+    _fake_lsof(monkeypatch, chain)
+    assert has_running_process_in(wt, exclude_ancestors=True) is False
+    _fake_lsof(monkeypatch, chain + _rec(999_989, great, str(wt)))
+    assert has_running_process_in(wt, exclude_ancestors=True) is True
 
 
 def test_lsof_detects_other_process_in_worktree_or_subdir(tmp_path: Path, monkeypatch):

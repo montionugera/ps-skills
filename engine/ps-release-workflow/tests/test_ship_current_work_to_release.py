@@ -13,6 +13,7 @@ from scripts.new_idea import new_idea
 from scripts.promote_idea_to_refined import promote_idea_to_refined
 from scripts.init_work_refined_backlog import claim_feature
 from lib.worktree_gc import L1_REASON
+from lib import worktree_gc
 import scripts.ship_current_work_to_release as ship_mod
 from scripts.ship_current_work_to_release import (
     ship_current_work, teardown_worktree, DirtyTreeError, GateFailedError, NotInFeatureWorktreeError,
@@ -1007,9 +1008,9 @@ def test_teardown_refuses_while_another_process_is_inside(
     assert ship_current_work(wt)["ok"]
 
     lock_seen = []
-    real_check = ship_mod.has_running_process_in
-    monkeypatch.setattr(ship_mod, "has_running_process_in",
-                        lambda p: lock_seen.append(gc_lock_held(tmp_repo_with_release, p)) or real_check(p))
+    real_check = worktree_gc.has_running_process_in
+    monkeypatch.setattr(worktree_gc, "has_running_process_in",
+                        lambda p, **kw: lock_seen.append(gc_lock_held(tmp_repo_with_release, p)) or real_check(p, **kw))
 
     proc = subprocess.Popen(["sleep", "30"], cwd=wt)
     try:
