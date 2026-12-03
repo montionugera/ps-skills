@@ -296,3 +296,115 @@ def test_lsof_real_process_in_worktree(tmp_path: Path):
         proc.kill()
         proc.wait()
     assert has_running_process_in(wt) is False
+
+
+def _dirty_shipped(repo: Path, owner: str) -> Path:
+    from tests.test_gc_worktrees import _setup_shipped_worktree
+    _, wt = _setup_shipped_worktree(repo, owner)
+    (wt / "scratch.txt").write_text("dirty")
+    return wt
+
+
+@pytest.mark.parametrize("op", ["MERGE_HEAD", "REBASE_HEAD", "REVERT_HEAD", "rebase-apply/", "rebase-merge/", "sequencer/"])
+def test_dirty_worktree_reports_in_progress_op_not_s4(tmp_repo_with_release: Path, fixed_owner: str, op):
+    """S6 must win over S4, so --force (which overrides S4) can never bypass it."""
+    wt = _dirty_shipped(tmp_repo_with_release, fixed_owner)
+    gitdir = Path(subprocess.check_output(["git", "rev-parse", "--absolute-git-dir"], cwd=wt, text=True).strip())
+    if op.endswith("/"):
+        op = op.rstrip("/")
+        (gitdir / op).mkdir()
+    else:
+        (gitdir / op).write_text("0" * 40)
+    ok, reason = removable(tmp_repo_with_release, wt, skip_liveness=True)
+    assert not ok
+    assert reason == f"S6: git operation in progress ({op} exists)"
+
+
+def test_dirty_worktree_reports_detached_head_not_s4(tmp_repo_with_release: Path, fixed_owner: str):
+    wt = _dirty_shipped(tmp_repo_with_release, fixed_owner)
+    subprocess.run(["git", "checkout", "-q", "--detach"], cwd=wt, check=True)
+    ok, reason = removable(tmp_repo_with_release, wt, skip_liveness=True)
+    assert not ok
+    assert reason == "S8: worktree has detached HEAD"
+
+
+@pytest.mark.parametrize("busy, expected", [("process", worktree_gc.L1_REASON), ("container", worktree_gc.L2_REASON)])
+def test_dirty_worktree_reports_liveness_not_s4(tmp_repo_with_release: Path, fixed_owner: str, monkeypatch, busy, expected):
+    wt = _dirty_shipped(tmp_repo_with_release, fixed_owner)
+    monkeypatch.setattr(worktree_gc, "has_running_process_in", lambda p, **kw: busy == "process")
+    monkeypatch.setattr(worktree_gc, "is_container_mounting", lambda p: busy == "container")
+    assert removable(tmp_repo_with_release, wt, idle_window_hours=0) == (False, expected)
+    assert removable(tmp_repo_with_release, wt, skip_liveness=True)[1].startswith("S4:")
+
+
+def _fake_docker(monkeypatch, ps=(0, "", ""), inspect=(0, "", "")):
+    def fake_run(cmd, **kwargs):
+        assert cmd[0] == "docker"
+        res = ps if cmd[1] == "ps" else inspect
+        if isinstance(res, BaseException):
+            raise res
+        return subprocess.CompletedProcess(cmd, res[0], stdout=res[1], stderr=res[2])
+    monkeypatch.setattr(worktree_gc.subprocess, "run", fake_run)
+
+
+@pytest.mark.parametrize("ps, inspect", [
+    (subprocess.TimeoutExpired("docker", 5), None),
+    (RuntimeError("boom"), None),
+    (PermissionError("docker"), None),
+    ((1, "", "permission denied while trying to connect to the Docker daemon socket"), None),
+    ((0, "abc\n", ""), subprocess.TimeoutExpired("docker", 5)),
+    ((0, "abc\n", ""), (1, "", "Error response from daemon: boom")),
+])
+def test_container_check_fails_closed(tmp_path: Path, monkeypatch, capsys, ps, inspect):
+    _fake_docker(monkeypatch, ps=ps, inspect=inspect)
+    assert worktree_gc.is_container_mounting(tmp_path / "wt") is True
+    assert "docker check failed" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("ps", [
+    FileNotFoundError("docker"),
+    (1, "", "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?"),
+    (1, "", "failed to connect to the docker API at unix:///x.sock; check if the path is correct and if the daemon is running"),
+    (0, "\n", ""),
+])
+def test_container_check_no_docker_or_daemon_down_is_not_mounted(tmp_path: Path, monkeypatch, capsys, ps):
+    _fake_docker(monkeypatch, ps=ps)
+    assert worktree_gc.is_container_mounting(tmp_path / "wt") is False
+    assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize("mount, hit", [
+    ("{wt}/sub", True),
+    ("{wt}", True),
+    ("{parent}", True),
+    ("/", False),
+    ("{wt}-other", False),
+    ("/elsewhere", False),
+])
+def test_container_check_matches_worktree_its_subdirs_and_parents(tmp_path: Path, monkeypatch, mount, hit):
+    wt = tmp_path.resolve() / "My Projects" / "wt"
+    src = mount.format(wt=wt, parent=wt.parent)
+    _fake_docker(monkeypatch, ps=(0, "a b\n", ""), inspect=(0, f"/x\n{src}\n\n", ""))
+    assert worktree_gc.is_container_mounting(wt) is hit
+
+
+def test_container_exiting_between_ps_and_inspect_still_parses_the_rest(tmp_path: Path, monkeypatch, capsys):
+    wt = tmp_path.resolve() / "wt"
+    _fake_docker(monkeypatch, ps=(0, "a b\n", ""), inspect=(1, f"{wt}\n", "Error: No such object: b\n"))
+    assert worktree_gc.is_container_mounting(wt) is True
+    _fake_docker(monkeypatch, ps=(0, "a b\n", ""), inspect=(1, "/x\n", "Error: No such object: b\n"))
+    assert worktree_gc.is_container_mounting(wt) is False
+    assert capsys.readouterr().err == ""
+
+
+def test_dirty_locked_worktree_reports_s7_not_s4(tmp_repo_with_release: Path, fixed_owner: str):
+    wt = _dirty_shipped(tmp_repo_with_release, fixed_owner)
+    subprocess.run(["git", "worktree", "lock", str(wt)], cwd=tmp_repo_with_release, check=True)
+    ok, reason = removable(tmp_repo_with_release, wt, skip_liveness=True)
+    assert (ok, reason) == (False, "S7: worktree is locked (pinned by user/system)")
+
+
+def test_lock_check_fails_closed(tmp_path: Path, monkeypatch, capsys):
+    monkeypatch.setattr(worktree_gc, "git_run", lambda *a, **kw: subprocess.CompletedProcess(a, 128, "", "fatal"))
+    assert worktree_gc.is_worktree_locked(tmp_path, tmp_path / "wt") is True
+    assert "lock check failed" in capsys.readouterr().err

@@ -111,6 +111,8 @@ def is_worktree_locked(repo: Path, wt: Path) -> bool:
     """Check if git worktree list --porcelain marks this worktree as locked."""
     try:
         cp = git_run(repo, "worktree", "list", "--porcelain", check=False)
+        if cp.returncode != 0:
+            raise RuntimeError(f"git worktree list exited {cp.returncode}")
         blocks = cp.stdout.strip().split("\n\n")
         wt_resolved = str(wt.resolve())
         for block in blocks:
@@ -118,8 +120,9 @@ def is_worktree_locked(repo: Path, wt: Path) -> bool:
             is_target = any(line.startswith("worktree ") and Path(line.split(" ", 1)[1]).resolve() == wt.resolve() for line in lines)
             if is_target:
                 return any(line == "locked" or line.startswith("locked ") for line in lines)
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"psrw: lock check failed ({e}); treating {wt} as locked", file=sys.stderr)
+        return True
     return False
 
 
@@ -189,32 +192,49 @@ def liveness_refusal(wt: Path, *, exclude_ancestors: bool = False) -> Optional[s
     return None
 
 
+DOCKER_DAEMON_DOWN = ("is the docker daemon running", "if the daemon is running")
+
+
 def is_container_mounting(wt: Path) -> bool:
-    """L2: Return True if any running docker container mounts wt."""
+    """L2: True if a running container mounts wt.
+
+    Fails closed like L1: if docker is installed but cannot be queried (timeout,
+    error, unknown non-zero exit), wt is treated as mounted. Only a missing docker
+    CLI or a daemon that plainly is not running counts as "no containers".
+    """
     try:
-        cp = subprocess.run(
-            ["docker", "ps", "-q"],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=5,
-        )
-        cids = cp.stdout.strip().split()
+        cp = subprocess.run(["docker", "ps", "-q"], capture_output=True, text=True, check=False, timeout=5)
+        if cp.returncode != 0:
+            if any(m in cp.stderr.lower() for m in DOCKER_DAEMON_DOWN):
+                return False
+            raise RuntimeError(f"docker ps exited {cp.returncode}: {cp.stderr.strip()[:200]}")
+        cids = cp.stdout.split()
         if not cids:
             return False
         inspect_cp = subprocess.run(
-            ["docker", "inspect", "--format", "{{range .Mounts}}{{.Source}} {{end}}"] + cids,
+            ["docker", "inspect", "--format", "{{range .Mounts}}{{println .Source}}{{end}}"] + cids,
             capture_output=True,
             text=True,
             check=False,
             timeout=5,
         )
-        wt_str = str(wt.resolve())
-        for mount in inspect_cp.stdout.split():
-            if mount == wt_str or mount.startswith(wt_str + "/"):
-                return True
-    except Exception:
-        pass
+        gone = all("no such object" in ln.lower() for ln in inspect_cp.stderr.splitlines() if ln.strip())
+        if inspect_cp.returncode != 0 and not (gone and inspect_cp.stderr.strip()):
+            raise RuntimeError(f"docker inspect exited {inspect_cp.returncode}: {inspect_cp.stderr.strip()[:200]}")
+    except FileNotFoundError:
+        return False
+    except Exception as e:
+        print(f"psrw: docker check failed ({e}); treating {wt} as mounted", file=sys.stderr)
+        return True
+    wt_str = str(wt.resolve())
+    for line in inspect_cp.stdout.splitlines():
+        if not line.strip():
+            continue
+        m = os.path.realpath(line.strip())
+        # a mount of the worktree, inside it, or of a folder containing it (repo root, $HOME);
+        # host-root mounts (cadvisor, node-exporter) would otherwise block every worktree
+        if m == wt_str or m.startswith(wt_str + "/") or (m != "/" and wt_str.startswith(m + "/")):
+            return True
     return False
 
 
@@ -319,6 +339,32 @@ def removable(
     except Exception as e:
         return False, f"S3: git error checking ancestry: {e}"
 
+    # Non-overridable checks (S6-S8, L1, L2) run before S4, S5 and L3, which --force may override.
+    # S6: No operation in progress
+    op_indicators = ["MERGE_HEAD", "REBASE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG", "AUTO_MERGE",
+                     "rebase-apply", "rebase-merge", "sequencer"]
+    for op in op_indicators:
+        if (gitdir / op).exists():
+            return False, f"S6: git operation in progress ({op} exists)"
+
+    # S7: Not pinned / locked
+    if is_worktree_locked(repo, wt):
+        return False, "S7: worktree is locked (pinned by user/system)"
+
+    # S8: Attached HEAD
+    try:
+        cp_head = git_run(wt, "symbolic-ref", "-q", "HEAD", check=False)
+        if cp_head.returncode != 0:
+            return False, "S8: worktree has detached HEAD"
+    except Exception as e:
+        return False, f"S8: error checking symbolic-ref: {e}"
+
+    # L1: Process cwd, L2: Container mount
+    if not skip_liveness:
+        live = liveness_refusal(wt)
+        if live:
+            return False, live
+
     # S4: Tracked and untracked clean
     try:
         cp_status = git_run(wt, "status", "--porcelain", "--untracked-files=all", check=False)
@@ -348,35 +394,9 @@ def removable(
     except Exception as e:
         return False, f"S5: error checking ignored files: {e}"
 
-    # S6: No operation in progress
-    op_indicators = ["MERGE_HEAD", "REBASE_HEAD", "CHERRY_PICK_HEAD", "BISECT_LOG", "AUTO_MERGE"]
-    for op in op_indicators:
-        if (gitdir / op).exists():
-            return False, f"S6: git operation in progress ({op} exists)"
-
-    # S7: Not pinned / locked
-    if is_worktree_locked(repo, wt):
-        return False, "S7: worktree is locked (pinned by user/system)"
-
-    # S8: Attached HEAD
-    try:
-        cp_head = git_run(wt, "symbolic-ref", "-q", "HEAD", check=False)
-        if cp_head.returncode != 0:
-            return False, "S8: worktree has detached HEAD"
-    except Exception as e:
-        return False, f"S8: error checking symbolic-ref: {e}"
-
-    # Liveness checks (L1, L2, L3)
-    if not skip_liveness:
-        # L1: Process cwd, L2: Container mount
-        live = liveness_refusal(wt)
-        if live:
-            return False, live
-
-        # L3: Idle window
-        if idle_window_hours > 0:
-            idle_seconds = idle_window_hours * 3600.0
-            if is_modified_recently(wt, gitdir, idle_seconds):
-                return False, f"L3: worktree modified within idle window ({idle_window_hours}h)"
+    # L3: Idle window
+    if not skip_liveness and idle_window_hours > 0:
+        if is_modified_recently(wt, gitdir, idle_window_hours * 3600.0):
+            return False, f"L3: worktree modified within idle window ({idle_window_hours}h)"
 
     return True, "removable"
