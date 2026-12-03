@@ -1,6 +1,7 @@
 """ship_current_work_to_release: Gate 1 + merge feat → release."""
 import json
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -11,9 +12,12 @@ from scripts.init_work_new_release import new_release
 from scripts.new_idea import new_idea
 from scripts.promote_idea_to_refined import promote_idea_to_refined
 from scripts.init_work_refined_backlog import claim_feature
+from lib.worktree_gc import L1_REASON
+import scripts.ship_current_work_to_release as ship_mod
 from scripts.ship_current_work_to_release import (
-    ship_current_work, DirtyTreeError, GateFailedError, NotInFeatureWorktreeError,
+    ship_current_work, teardown_worktree, DirtyTreeError, GateFailedError, NotInFeatureWorktreeError,
 )
+from tests._helpers import gc_lock_held
 
 
 def _scaffold_precheck(repo: Path, body: str = "#!/bin/sh\nexit 0\n") -> None:
@@ -991,3 +995,47 @@ def test_ship_runs_second_gate1_on_divergent_merge_and_when_forced(
     monkeypatch.setenv("PSRW_ALWAYS_DOUBLE_GATE", "1")
     ship_current_work(wt2)
     assert len(runs_log.read_text().strip().splitlines()) == 2
+
+
+@pytest.mark.skipif(shutil.which("lsof") is None, reason="needs lsof")
+def test_teardown_refuses_while_another_process_is_inside(
+    tmp_repo_with_release: Path, fixed_owner: str, monkeypatch
+):
+    feat, claim = _make_repo_with_open_release_and_claim(tmp_repo_with_release, fixed_owner)
+    wt = Path(claim["worktree"])
+    _commit_feature_file(wt)
+    assert ship_current_work(wt)["ok"]
+
+    lock_seen = []
+    real_check = ship_mod.has_running_process_in
+    monkeypatch.setattr(ship_mod, "has_running_process_in",
+                        lambda p: lock_seen.append(gc_lock_held(tmp_repo_with_release, p)) or real_check(p))
+
+    proc = subprocess.Popen(["sleep", "30"], cwd=wt)
+    try:
+        ok, reason = teardown_worktree(tmp_repo_with_release, wt, feat["id"])
+    finally:
+        proc.kill()
+        proc.wait()
+    assert (ok, reason) == (False, L1_REASON)
+    assert wt.is_dir()
+    assert lock_seen == [True]
+
+    ok, reason = teardown_worktree(tmp_repo_with_release, wt, feat["id"])
+    assert (ok, reason) == (True, "removed")
+    assert not wt.exists()
+
+
+@pytest.mark.skipif(shutil.which("lsof") is None, reason="needs lsof")
+def test_teardown_proceeds_when_only_self_is_inside(
+    tmp_repo_with_release: Path, fixed_owner: str, monkeypatch
+):
+    feat, claim = _make_repo_with_open_release_and_claim(tmp_repo_with_release, fixed_owner)
+    wt = Path(claim["worktree"])
+    _commit_feature_file(wt)
+    assert ship_current_work(wt)["ok"]
+    monkeypatch.chdir(wt)
+
+    ok, reason = teardown_worktree(tmp_repo_with_release, wt, feat["id"])
+    assert (ok, reason) == (True, "removed")
+    assert not wt.exists()

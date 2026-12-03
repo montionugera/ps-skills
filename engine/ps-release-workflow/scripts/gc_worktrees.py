@@ -14,8 +14,11 @@ from lib.release_freeze import is_release_frozen
 from lib.repo import find_repo_root, is_ps_release_workflow_repo
 from lib.state import file_lock, mutate_state
 from lib.worktree_gc import (
+    L1_REASON,
+    gc_lock_key,
     get_working_feature_marker,
     get_worktree_gitdir,
+    has_running_process_in,
     removable,
 )
 
@@ -136,9 +139,7 @@ def main() -> int:
             continue
 
         wt_path = Path(item["path"])
-        lock_path = repo / ".claude" / "state" / f"gc-{wt_path.name}.lock"
-
-        with file_lock(lock_path):
+        with file_lock(gc_lock_key(repo, wt_path)):
             if not wt_path.exists():
                 continue
 
@@ -146,6 +147,10 @@ def main() -> int:
             ok, reason = removable(repo, wt_path, skip_liveness=True)
             if not ok and not (args.force and any(reason.startswith(p) for p in ("S4:", "S5:", "L3:"))):
                 print(f"⚠️  Skipping {item['name']}: condition changed inside lock ({reason})", file=sys.stderr)
+                failed_count += 1
+                continue
+            if has_running_process_in(wt_path):
+                print(f"⚠️  Skipping {item['name']}: {L1_REASON}", file=sys.stderr)
                 failed_count += 1
                 continue
 

@@ -56,7 +56,18 @@ DEFAULT_ALLOWLIST = {
     "cover.out",
     "*.html",
     "*.tsbuildinfo",
+    ".idea",
+    "target-agy",
+    "builds",
+    "studio-cache",
 }
+
+L1_REASON = "L1: an active process has its current working directory inside worktree"
+
+
+def gc_lock_key(repo: Path, wt: Path) -> Path:
+    """Per-worktree lock key shared by `psrw gc --apply` and ship's teardown."""
+    return Path(repo).resolve() / ".claude" / "state" / f"gc-{Path(wt).name}.lock"
 
 
 def get_worktree_gitdir(wt: Path) -> Optional[Path]:
@@ -111,24 +122,53 @@ def is_worktree_locked(repo: Path, wt: Path) -> bool:
 
 
 def has_running_process_in(wt: Path) -> bool:
-    """L1: Return True if any active process has cwd under wt (excluding self/ancestors)."""
+    """L1: True if a process other than this one or its ancestors has cwd under wt.
+
+    Ancestors are excluded so `psrw ship` run from inside the worktree (shell ->
+    psrw -> script) does not refuse on itself; lsof runs from / for the same reason. Fails closed: if lsof cannot run,
+    errors, or lists no processes at all, the worktree is treated as in use.
+    """
     try:
         cp = subprocess.run(
-            ["lsof", "-a", "-d", "cwd", "-Fn"],
+            ["lsof", "-a", "-d", "cwd", "-R", "-FpRn"],
+            cwd="/",  # else lsof, our child, would report its own inherited cwd
             capture_output=True,
             text=True,
             check=False,
             timeout=5,
         )
-        wt_str = str(wt.resolve())
-        for line in cp.stdout.splitlines():
-            if line.startswith("n/"):
-                cwd_path = line[1:].strip()
-                if cwd_path == wt_str or cwd_path.startswith(wt_str + "/"):
-                    return True
-    except Exception:
-        pass
-    return False
+    except (OSError, subprocess.SubprocessError):
+        return True
+
+    parents: dict[int, int] = {}
+    cwds: list[tuple[int, str]] = []
+    pid = None
+    for line in cp.stdout.splitlines():
+        tag, val = line[:1], line[1:]
+        try:
+            if tag == "p":
+                pid = int(val)
+            elif tag == "R" and pid is not None:
+                parents[pid] = int(val)
+            elif tag == "n" and pid is not None:
+                cwds.append((pid, val))
+        except ValueError:
+            return True
+    if cp.returncode != 0 or not cwds:
+        return True
+
+    excluded: set[int] = set()
+    for start in (os.getpid(), os.getppid()):
+        cur = start
+        while cur > 1 and cur not in excluded:
+            excluded.add(cur)
+            cur = parents.get(cur, 0)
+
+    wt_str = str(Path(wt).resolve())
+    return any(
+        p not in excluded and (path == wt_str or path.startswith(wt_str + "/"))
+        for p, path in cwds
+    )
 
 
 def is_container_mounting(wt: Path) -> bool:
@@ -312,7 +352,7 @@ def removable(
     if not skip_liveness:
         # L1: Process cwd
         if has_running_process_in(wt):
-            return False, "L1: an active process has its current working directory inside worktree"
+            return False, L1_REASON
 
         # L2: Container mount
         if is_container_mounting(wt):

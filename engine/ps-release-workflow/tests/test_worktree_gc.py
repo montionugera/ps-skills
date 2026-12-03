@@ -1,11 +1,14 @@
 """Tests for lib/worktree_gc.py safety checks (S1-S8, L1-L3)."""
 import json
+import os
+import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
 
-from lib.worktree_gc import removable
+from lib import worktree_gc
+from lib.worktree_gc import has_running_process_in, removable
 from scripts.init_work_new_release import new_release
 from scripts.new_idea import new_idea
 from scripts.promote_idea_to_refined import promote_idea_to_refined
@@ -182,3 +185,100 @@ def test_shipped_feature_with_post_ship_commits_is_kept(tmp_repo_with_release: P
     ok, reason = removable(tmp_repo_with_release, wt, skip_liveness=True)
     assert not ok
     assert "S3: worktree HEAD has 1 unpushed/unshipped commit(s)" in reason
+
+
+def test_s5_allowlists_ide_build_and_cache_dirs(tmp_repo_with_release: Path, fixed_owner: str):
+    """S5: .idea, target-agy, builds, studio-cache (and nested files) are regenerable;
+    an unknown ignored user file still keeps the worktree."""
+    new_release(tmp_repo_with_release, version="1.1")
+    idea = new_idea(tmp_repo_with_release, title="S5 allowlist test")
+    feat = promote_idea_to_refined(tmp_repo_with_release, idea["id"], allow_empty_spec=True)
+    wt = Path(claim_feature(tmp_repo_with_release, feat["id"], owner=fixed_owner)["worktree"])
+
+    (wt / ".gitignore").write_text(".idea/\ntarget-agy/\nbuilds/\nstudio-cache/\nnotes.txt\n")
+    subprocess.run(["git", "add", "."], cwd=wt, check=True)
+    subprocess.run(["git", "commit", "-qm", "chore: gitignore"], cwd=wt, check=True)
+    head_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=wt).decode().strip()
+    cat_path = tmp_repo_with_release / ".claude" / "worktrees" / "_release" / ".claude" / "refined_backlog" / "_catalog.json"
+    entries = json.loads(cat_path.read_text())
+    for e in entries:
+        if e["id"] == feat["id"]:
+            e["status"] = "shipped"
+            e["shipped_sha"] = head_sha
+    cat_path.write_text(json.dumps(entries, indent=2))
+
+    for rel in [".idea/workspace.xml", "target-agy/out/a.bin", "builds/x/y.zip",
+                "studio-cache/z.dat", "pkg/sub/.idea/misc.xml", "pkg/studio-cache/deep/c.bin"]:
+        p = wt / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("generated")
+    ok, reason = removable(tmp_repo_with_release, wt, skip_liveness=True)
+    assert ok, reason
+
+    (wt / "notes.txt").write_text("my notes")
+    ok, reason = removable(tmp_repo_with_release, wt, skip_liveness=True)
+    assert not ok
+    assert reason == "S5: non-allowlisted ignored file present: notes.txt"
+
+
+def _fake_lsof(monkeypatch, stdout: str = "", returncode: int = 0, exc: Exception | None = None):
+    def fake_run(cmd, **kwargs):
+        assert cmd[0] == "lsof"
+        if exc:
+            raise exc
+        return subprocess.CompletedProcess(cmd, returncode, stdout=stdout, stderr="")
+    monkeypatch.setattr(worktree_gc.subprocess, "run", fake_run)
+
+
+def _rec(pid: int, ppid: int, cwd: str) -> str:
+    return f"p{pid}\nR{ppid}\nfcwd\nn{cwd}\n"
+
+
+def test_lsof_ignores_self_parent_and_ancestors(tmp_path: Path, monkeypatch):
+    wt = tmp_path.resolve() / "wt"
+    me, parent, grand = os.getpid(), os.getppid(), 999_991
+    out = _rec(me, parent, str(wt)) + _rec(parent, grand, f"{wt}/sub") + _rec(grand, 1, str(wt)) + _rec(1, 0, "/")
+    _fake_lsof(monkeypatch, out)
+    assert has_running_process_in(wt) is False
+
+
+def test_lsof_detects_other_process_in_worktree_or_subdir(tmp_path: Path, monkeypatch):
+    wt = tmp_path.resolve() / "wt"
+    base = _rec(os.getpid(), os.getppid(), "/")
+    _fake_lsof(monkeypatch, base + _rec(999_992, 1, str(wt)))
+    assert has_running_process_in(wt) is True
+    _fake_lsof(monkeypatch, base + _rec(999_993, 1, f"{wt}/a/b"))
+    assert has_running_process_in(wt) is True
+
+
+def test_lsof_ignores_sibling_path_with_shared_prefix(tmp_path: Path, monkeypatch):
+    wt = tmp_path.resolve() / "wt"
+    _fake_lsof(monkeypatch, _rec(999_994, 1, f"{wt}-other") + _rec(999_995, 1, str(tmp_path.resolve())))
+    assert has_running_process_in(wt) is False
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"exc": FileNotFoundError("lsof")},
+    {"exc": subprocess.TimeoutExpired("lsof", 5)},
+    {"returncode": 1, "stdout": ""},
+    {"returncode": 1, "stdout": "p1\nR0\nfcwd\nn/\n"},
+    {"returncode": 0, "stdout": ""},
+    {"returncode": 0, "stdout": "pnot-a-pid\nfcwd\nn/\n"},
+])
+def test_lsof_fails_closed(tmp_path: Path, monkeypatch, kwargs):
+    _fake_lsof(monkeypatch, **kwargs)
+    assert has_running_process_in(tmp_path / "wt") is True
+
+
+@pytest.mark.skipif(shutil.which("lsof") is None, reason="needs lsof")
+def test_lsof_real_process_in_worktree(tmp_path: Path):
+    wt = tmp_path / "wt"
+    (wt / "sub").mkdir(parents=True)
+    assert has_running_process_in(wt) is False
+    proc = subprocess.Popen(["sleep", "30"], cwd=wt / "sub")
+    try:
+        assert has_running_process_in(wt) is True
+    finally:
+        proc.kill()
+        proc.wait()
+    assert has_running_process_in(wt) is False

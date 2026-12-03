@@ -6,7 +6,10 @@ from pathlib import Path
 
 import pytest
 
+from lib import worktree_gc
+from scripts import gc_worktrees as gc_mod
 from scripts.gc_worktrees import collect_worktree_status, main as gc_main
+from tests._helpers import gc_lock_held
 from scripts.init_work_new_release import new_release
 from scripts.new_idea import new_idea
 from scripts.promote_idea_to_refined import promote_idea_to_refined
@@ -124,3 +127,28 @@ def test_gc_json_output(tmp_repo_with_release: Path, fixed_owner: str, monkeypat
     assert len(items) == 1
     assert items[0]["feature"] == feat["id"]
     assert items[0]["verdict"] == "remove"
+
+
+@pytest.mark.parametrize("extra", [[], ["--force"]])
+def test_gc_apply_rechecks_process_inside_lock(
+    tmp_repo_with_release: Path, fixed_owner: str, monkeypatch, capsys, extra
+):
+    """A process that enters the worktree after the report but before the lock keeps it."""
+    feat, wt = _setup_shipped_worktree(tmp_repo_with_release, fixed_owner)
+    monkeypatch.setattr(worktree_gc, "has_running_process_in", lambda p: False)
+    lock_seen = []
+
+    def entered_late(p: Path) -> bool:
+        lock_seen.append(gc_lock_held(tmp_repo_with_release, p))
+        return True
+
+    monkeypatch.setattr(gc_mod, "has_running_process_in", entered_late)
+    monkeypatch.chdir(tmp_repo_with_release)
+    monkeypatch.setattr(sys, "argv", ["psrw-gc", "--apply", "--idle-hours", "0", *extra])
+
+    assert gc_main() == 1
+    captured = capsys.readouterr()
+    assert "REMOVE" in captured.out
+    assert "Skipping" in captured.err and worktree_gc.L1_REASON in captured.err
+    assert lock_seen == [True]
+    assert wt.is_dir()
