@@ -191,12 +191,11 @@ def _slots(monkeypatch, env):
 
 
 @pytest.mark.parametrize("override,signal", [
-    ({"level": "2"}, "vm_pressure_level=2"),
     ({"level": "4"}, "vm_pressure_level=4"),
     ({"free": 14}, "free=14%"),
     ({"free": 19}, "free=19%"),
-    ({"swap": "total = 10240.00M  used = 9000.00M  free = 1240.00M  (encrypted)"}, "swap=9000MB"),
-    ({"swap": "total = 10.00G  used = 8.00G  free = 2.00G  (encrypted)"}, "swap=8192MB"),
+    ({"swap": "total = 18432.00M  used = 17000.00M  free = 1432.00M  (encrypted)"}, "swap=17000MB"),
+    ({"swap": "total = 18.00G  used = 16.00G  free = 2.00G  (encrypted)"}, "swap=16384MB"),
     ({"load": 30.2}, "load=30.2/14"),
     ({"load": 28.0}, "load=28.0/14"),
 ])
@@ -215,6 +214,20 @@ def test_healthy_mac_with_high_swap_percentage_allows_two_slots(monkeypatch, cap
     assert _slots(monkeypatch, "2") == 2
     err = capsys.readouterr().err
     assert "no booted simulator, vm_pressure_level=1, free=20%, swap=6000MB, load=27.9/14" in err
+    assert "clamped" not in err
+
+
+def test_macos_warn_level_and_warm_swap_do_not_clamp_to_one(monkeypatch, capsys):
+    _fake_mac(
+        monkeypatch,
+        level="2",
+        free=35,
+        swap="total = 10.00G  used = 8.50G  free = 1.50G  (encrypted)",
+        load=10.0,
+    )
+    assert _slots(monkeypatch, None) == 2
+    assert _slots(monkeypatch, "2") == 2
+    err = capsys.readouterr().err
     assert "clamped" not in err
 
 
