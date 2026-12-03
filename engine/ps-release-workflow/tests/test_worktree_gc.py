@@ -377,6 +377,7 @@ def test_container_check_no_docker_or_daemon_down_is_not_mounted(tmp_path: Path,
     ("{wt}/sub", True),
     ("{wt}", True),
     ("{parent}", True),
+    ("/", False),
     ("{wt}-other", False),
     ("/elsewhere", False),
 ])

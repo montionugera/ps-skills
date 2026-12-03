@@ -231,8 +231,9 @@ def is_container_mounting(wt: Path) -> bool:
         if not line.strip():
             continue
         m = os.path.realpath(line.strip())
-        # a mount of the worktree, inside it, or of a folder containing it (repo root, $HOME)
-        if m == wt_str or m.startswith(wt_str + "/") or wt_str.startswith(m.rstrip("/") + "/"):
+        # a mount of the worktree, inside it, or of a folder containing it (repo root, $HOME);
+        # host-root mounts (cadvisor, node-exporter) would otherwise block every worktree
+        if m == wt_str or m.startswith(wt_str + "/") or (m != "/" and wt_str.startswith(m + "/")):
             return True
     return False
 
