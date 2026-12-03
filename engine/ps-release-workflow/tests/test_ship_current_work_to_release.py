@@ -1040,3 +1040,20 @@ def test_teardown_proceeds_when_only_self_is_inside(
     ok, reason = teardown_worktree(tmp_repo_with_release, wt, feat["id"])
     assert (ok, reason) == (True, "removed")
     assert not wt.exists()
+
+
+@pytest.mark.skipif(shutil.which("lsof") is None, reason="needs lsof")
+def test_psrw_ship_from_a_shell_inside_the_worktree_tears_it_down(
+    tmp_repo_with_release: Path, fixed_owner: str
+):
+    """Real processes: `cd wt && psrw ship` = shell (cwd wt) -> psrw -> ship script.
+    The shell is the caller's own ancestor, so ship must not refuse on it."""
+    feat, claim = _make_repo_with_open_release_and_claim(tmp_repo_with_release, fixed_owner)
+    wt = Path(claim["worktree"])
+    _commit_feature_file(wt)
+    psrw = Path(ship_mod.__file__).resolve().parent.parent / "bin" / "psrw"
+    cp = subprocess.run(["sh", "-c", f'"{psrw}" ship --no-deploy; exit $?'],
+                        cwd=wt, capture_output=True, text=True)
+    assert cp.returncode == 0, cp.stdout + cp.stderr
+    assert f"Worktree {wt.name} removed." in cp.stdout, cp.stdout + cp.stderr
+    assert not wt.exists()

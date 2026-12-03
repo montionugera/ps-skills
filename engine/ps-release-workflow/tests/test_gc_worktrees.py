@@ -181,4 +181,5 @@ def test_gc_from_a_shell_inside_the_worktree_keeps_it(tmp_repo_with_release: Pat
         cwd=wt, capture_output=True, text=True,
     )
     assert wt.is_dir(), cp.stdout + cp.stderr
-    assert "L1:" in cp.stdout + cp.stderr
+    assert cp.returncode == 0
+    assert "L1:" in cp.stdout and "lsof" not in cp.stderr

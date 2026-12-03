@@ -142,14 +142,17 @@ def teardown_worktree(repo: Path, wt: Path, feature_id: str) -> tuple[bool, str]
             return False, live
         try:
             git_run(repo, "worktree", "remove", "--force", str(wt))
-            claims_file = repo / ".claude" / "state" / "claims.json"
-            def drop(claims: dict) -> dict:
-                claims.pop(feature_id, None)
-                return claims
-            mutate_state(claims_file, drop, default={})
-            return True, "removed"
         except GitError as e:
             return False, str(e)
+        claims_file = repo / ".claude" / "state" / "claims.json"
+        def drop(claims: dict) -> dict:
+            claims.pop(feature_id, None)
+            return claims
+        try:
+            mutate_state(claims_file, drop, default={})
+        except Exception as e:
+            print(f"⚠️  Removed {wt.name} but could not drop claim {feature_id}: {e}", file=sys.stderr)
+        return True, "removed"
 
 
 def ship_current_work(
