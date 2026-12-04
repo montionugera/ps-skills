@@ -1,4 +1,5 @@
 """Test git subprocess wrappers."""
+import os
 import subprocess
 from pathlib import Path
 
@@ -151,3 +152,99 @@ def test_add_worktree_copies_ignored_caches_and_excludes_claude_state(tmp_repo: 
     assert (wt_path / "graft" / "graph.json").is_file()
     assert not (wt_path / ".claude" / "state" / "claims.json").exists()
     assert not is_dirty(wt_path)
+
+
+_STUB_WT = """#!{python}
+import shutil, subprocess, sys
+from pathlib import Path
+if {fail}:
+    sys.exit(1)
+target = Path(sys.argv[sys.argv.index("-C") + 1])
+src = Path(subprocess.run(["git", "-C", str(target), "worktree", "list", "--porcelain"],
+                          capture_output=True, text=True, check=True).stdout.splitlines()[0].split(" ", 1)[1])
+listed = subprocess.run(["git", "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"],
+                        cwd=src, capture_output=True, text=True, check=True).stdout
+for entry in filter(None, listed.split("\\0")):
+    s, d = src / entry.rstrip("/"), target / entry.rstrip("/")
+    d.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(s, d) if s.is_dir() else shutil.copy2(s, d)
+"""
+
+_LEAKS = (
+    "secrets/.env.auth.prod", "secrets/.rebuild-prod-secrets.json", "foo.key", "cert.pem", ".env.prod",
+    "packages/swift/.build/debug/Mod.swiftmodule", "sub/deep.key", "deploy/secrets/token.prod",
+)
+
+
+def _repo_with_secrets(repo: Path) -> None:
+    def write(rel: str, text: str = "x\n") -> None:
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text(text)
+
+    write(".gitignore", "node_modules/\ngraft/\n.claude/state/\nsecrets/\n*.prod\n*.key\n*.pem\n"
+                        "*secret*.json\n.build/\nsub/\n")
+    for rel in ("example.secret.json", "config/app.key", "deploy/secrets/README.md"):
+        write(rel, "tracked\n")
+    subprocess.run(["git", "add", "-f", ".gitignore", "example.secret.json", "config/app.key",
+                    "deploy/secrets/README.md"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "tracked look-alikes"], cwd=repo, check=True)
+    for rel in _LEAKS:
+        write(rel)
+    write("node_modules/pkg/index.js", "module.exports = 42;\n")
+    write("node_modules/pkg/test/fixture.pem")
+    write("graft/graph.json", "{}\n")
+
+
+def _assert_no_leaks_and_caches_kept(wt_path: Path) -> None:
+    assert [rel for rel in _LEAKS if (wt_path / rel).exists()] == []
+    assert not (wt_path / "secrets").exists()
+    assert not (wt_path / "packages" / "swift" / ".build").exists()
+    for rel in ("example.secret.json", "config/app.key", "deploy/secrets/README.md"):
+        assert (wt_path / rel).read_text() == "tracked\n"
+    assert (wt_path / "node_modules" / "pkg" / "index.js").is_file()
+    assert (wt_path / "node_modules" / "pkg" / "test" / "fixture.pem").is_file()
+    assert (wt_path / "graft" / "graph.json").is_file()
+    assert not is_dirty(wt_path)
+
+
+def _stub_wt(tmp_path: Path, monkeypatch, fail: bool = False) -> None:
+    import sys
+    bin_dir = tmp_path / "stub-bin"
+    bin_dir.mkdir()
+    stub = bin_dir / "wt"
+    stub.write_text(_STUB_WT.format(python=sys.executable, fail=fail))
+    stub.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+
+
+def test_wt_default_excludes_cover_secrets_and_swift_build():
+    from lib.git_ops import _WT_DEFAULT_EXCLUDES
+    for pattern in ("secrets/", "*.prod", ".env*.prod", "*.key", "*.pem", "*secret*.json", ".build/"):
+        assert f'"{pattern}"' in _WT_DEFAULT_EXCLUDES
+
+
+def test_seed_strips_secrets_a_leaky_wt_copied(tmp_repo: Path, tmp_path: Path, monkeypatch):
+    _repo_with_secrets(tmp_repo)
+    _stub_wt(tmp_path, monkeypatch)
+    wt_path = tmp_repo.parent / "wt-stub"
+    add_worktree_new_branch(tmp_repo, wt_path, "feat/stub", "main")
+    _assert_no_leaks_and_caches_kept(wt_path)
+
+
+def test_seed_with_real_wt_never_copies_secrets_or_swift_build(tmp_repo: Path):
+    import shutil
+    if not shutil.which("wt"):
+        pytest.skip("wt (worktrunk) not installed")
+    _repo_with_secrets(tmp_repo)
+    wt_path = tmp_repo.parent / "wt-real"
+    add_worktree_new_branch(tmp_repo, wt_path, "feat/real", "main")
+    _assert_no_leaks_and_caches_kept(wt_path)
+
+
+def test_seed_survives_a_failing_wt(tmp_repo: Path, tmp_path: Path, monkeypatch):
+    _repo_with_secrets(tmp_repo)
+    _stub_wt(tmp_path, monkeypatch, fail=True)
+    wt_path = tmp_repo.parent / "wt-fail"
+    add_worktree_new_branch(tmp_repo, wt_path, "feat/fail", "main")
+    assert (wt_path / "example.secret.json").read_text() == "tracked\n"
+    assert not (wt_path / "foo.key").exists()
