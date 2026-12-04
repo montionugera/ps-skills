@@ -19,6 +19,9 @@ from typing import Any, Dict, List, Optional, Tuple
 MAX_LEDGER_BYTES = 2048
 DEFAULT_TIMEOUT_SECONDS = 1800.0
 DEFAULT_LOCK_TIMEOUT = 10.0
+# Same caps as subagent-driven-development/scripts/task-brief: every agent on a task carries its brief on every turn.
+MAX_TASK_BYTES = 20480
+MAX_PLAN_BYTES = 81920
 
 
 def _lock_path(target: Path) -> Path:
@@ -159,10 +162,14 @@ def write_ledger(
                     pass
 
 
-def extract_brief(plan_path: Path, task_id: int, brief_file: Path) -> Path:
+def task_text(plan_path: Path, task_id: int) -> str:
     m = re.search(rf'(?s)(#+\s+Task\s+{task_id}\b.*?)(?=#+\s+Task|\Z)', plan_path.read_text(encoding="utf-8"), re.IGNORECASE)
+    return m.group(1) if m else f"## Task {task_id}\n"
+
+
+def extract_brief(plan_path: Path, task_id: int, brief_file: Path) -> Path:
     brief_file.parent.mkdir(parents=True, exist_ok=True)
-    brief_file.write_text(m.group(1) if m else f"## Task {task_id}\n", encoding="utf-8")
+    brief_file.write_text(task_text(plan_path, task_id), encoding="utf-8")
     return brief_file
 
 
@@ -380,6 +387,17 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     dispatch_worker_bin = os.environ.get("DISPATCH_WORKER_BIN") or "dispatch-worker"
     task_groups = parse_batch_groups(plan_path, tasks, args.batch)
+
+    plan_bytes = plan_path.stat().st_size
+    for group in task_groups:
+        if all(get_batch(tid).get("status") in ("complete", "approved") for tid in group):
+            continue
+        brief_bytes = len("\n\n".join(task_text(plan_path, tid) for tid in group).encode("utf-8"))
+        if brief_bytes > MAX_TASK_BYTES or plan_bytes > MAX_PLAN_BYTES:
+            label = ", ".join(str(tid) for tid in group)
+            return set_blocked(progress_file, ledger, get_batch(group[0]), cwd, group[0], "brief_over_cap",
+                               f"Task {label} stopped before any dispatch: brief is {brief_bytes} bytes (cap {MAX_TASK_BYTES}), "
+                               f"plan is {plan_bytes} bytes (cap {MAX_PLAN_BYTES}). Split the task or the feature in writing-plans.\n", 8)
 
     for group in task_groups:
         task_id = group[0]

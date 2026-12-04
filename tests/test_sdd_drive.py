@@ -806,6 +806,25 @@ Implement something.
             calls = self.worker_log.read_text().splitlines()
             self.assertEqual(len(calls), 0, "Worker must not be dispatched when Verify-Cmd is missing")
 
+    def _assert_stopped_over_cap(self, plan_text: str, cap: str, extra_args: Optional[List[str]] = None) -> None:
+        plan = self.repo_dir / "big_plan.md"
+        plan.write_text(plan_text)
+        proc = self.run_sdd_drive(["--plan", str(plan), "--cwd", str(self.repo_dir)] + (extra_args or []))
+        self.assertEqual(proc.returncode, 8, proc.stdout + proc.stderr)
+        self.assertIn(f"cap {cap}", proc.stderr)
+        self.assertFalse(self.worker_log.exists() and self.worker_log.read_text().strip(), "no worker call over the cap")
+
+    def test_task_over_20480_bytes_stops_before_any_worker(self) -> None:
+        small = "## Task 1: Small\nVerify-Cmd: true\nok\n\n"
+        self._assert_stopped_over_cap(small + "## Task 2: Big\nVerify-Cmd: true\n" + "x" * 20480 + "\n", "20480")
+
+    def test_plan_over_81920_bytes_stops_before_any_worker(self) -> None:
+        self._assert_stopped_over_cap("# Plan\n" + "x" * 81920 + "\n\n## Task 1: Small\nVerify-Cmd: true\nok\n", "81920")
+
+    def test_batched_tasks_are_capped_as_the_one_brief_the_worker_gets(self) -> None:
+        half = "Verify-Cmd: true\n" + "x" * 11000 + "\n\n"
+        self._assert_stopped_over_cap("## Task 1: A\n" + half + "## Task 2: B\n" + half, "20480", ["--batch", "1,2"])
+
     def test_finding_8_worker_status_dedicated_line_and_omitted_verified_fails(self) -> None:
         """Finding 8 / Criterion (5): Worker status comes from dedicated final status line;
         omitted verification counts as NOT verified.
