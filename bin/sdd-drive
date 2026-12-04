@@ -82,13 +82,16 @@ def resolve_workspace(plan_path: Path, cwd: Path) -> Path:
     return ws
 
 
+TASK_HEADING = re.compile(r'^\s*#+\s+Task\s+(\d+)\b', re.IGNORECASE)
+
+
 def parse_tasks_from_plan(plan_path: Path) -> List[int]:
     tasks, in_fence = [], False
     for line in plan_path.read_text(encoding="utf-8").splitlines():
         if line.strip().startswith("```"):
             in_fence = not in_fence
         elif not in_fence:
-            m = re.match(r'^\s*#+\s+Task\s+(\d+)\b', line, re.IGNORECASE)
+            m = TASK_HEADING.match(line)
             if m and int(m.group(1)) not in tasks:
                 tasks.append(int(m.group(1)))
     return tasks
@@ -163,8 +166,25 @@ def write_ledger(
 
 
 def task_text(plan_path: Path, task_id: int) -> str:
-    m = re.search(rf'(?s)(#+\s+Task\s+{task_id}\b.*?)(?=#+\s+Task|\Z)', plan_path.read_text(encoding="utf-8"), re.IGNORECASE)
-    return m.group(1) if m else f"## Task {task_id}\n"
+    lines, in_fence, in_task = [], False, False
+    for line in plan_path.read_text(encoding="utf-8").splitlines(keepends=True):
+        if line.strip().startswith("```"):
+            in_fence = not in_fence
+        elif not in_fence:
+            m = TASK_HEADING.match(line)
+            if m:
+                in_task = int(m.group(1)) == task_id
+        if in_task:
+            lines.append(line)
+    return "".join(lines) or f"## Task {task_id}\n"
+
+
+def over_cap(brief_parts: List[str], plan_path: Path) -> Optional[str]:
+    brief_bytes, plan_bytes = len("\n\n".join(brief_parts).encode("utf-8")), plan_path.stat().st_size
+    if brief_bytes <= MAX_TASK_BYTES and plan_bytes <= MAX_PLAN_BYTES:
+        return None
+    return (f"brief is {brief_bytes} bytes (cap {MAX_TASK_BYTES}), plan is {plan_bytes} bytes (cap {MAX_PLAN_BYTES}). "
+            "Split the task or the feature in writing-plans.\n")
 
 
 def extract_brief(plan_path: Path, task_id: int, brief_file: Path) -> Path:
@@ -388,16 +408,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     dispatch_worker_bin = os.environ.get("DISPATCH_WORKER_BIN") or "dispatch-worker"
     task_groups = parse_batch_groups(plan_path, tasks, args.batch)
 
-    plan_bytes = plan_path.stat().st_size
     for group in task_groups:
         if all(get_batch(tid).get("status") in ("complete", "approved") for tid in group):
             continue
-        brief_bytes = len("\n\n".join(task_text(plan_path, tid) for tid in group).encode("utf-8"))
-        if brief_bytes > MAX_TASK_BYTES or plan_bytes > MAX_PLAN_BYTES:
-            label = ", ".join(str(tid) for tid in group)
+        refusal = over_cap([task_text(plan_path, tid) for tid in group], plan_path)
+        if refusal:
             return set_blocked(progress_file, ledger, get_batch(group[0]), cwd, group[0], "brief_over_cap",
-                               f"Task {label} stopped before any dispatch: brief is {brief_bytes} bytes (cap {MAX_TASK_BYTES}), "
-                               f"plan is {plan_bytes} bytes (cap {MAX_PLAN_BYTES}). Split the task or the feature in writing-plans.\n", 8)
+                               f"Task {', '.join(str(tid) for tid in group)} stopped before any dispatch: {refusal}", 8)
 
     for group in task_groups:
         task_id = group[0]
@@ -424,6 +441,11 @@ def main(argv: Optional[List[str]] = None) -> int:
             single_brief = workspace / f"task-{tid}-brief.md"
             extract_brief(plan_path, tid, single_brief)
             brief_parts.append(single_brief.read_text(encoding="utf-8"))
+            # The plan can grow after the check at start: measure the text that is about to be dispatched.
+            refusal = over_cap(brief_parts, plan_path)
+            if refusal:
+                single_brief.unlink()
+                return set_blocked(progress_file, ledger, get_batch(tid), cwd, tid, "brief_over_cap", f"Task {label} stopped: {refusal}", 8)
             vcmd = extract_verify_cmd(single_brief)
             if not vcmd:
                 return set_blocked(progress_file, ledger, get_batch(tid), cwd, tid, "missing_verify_cmd",
