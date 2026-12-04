@@ -25,7 +25,7 @@ Personal [Claude Code](https://claude.com/claude-code) skills (`ps-*`) — distr
 | **ps-release-workflow-status** | Read-only one-screen report of the release, features, claims, and what to do next. |
 | **ps-release-workflow-unclaim** | Abandon a claimed feature: remove its worktree and clear the claim (keeps the branch). |
 | **handoff** | Continue permitted work in the same turn after claiming a handoff. Compact the session into an action-first handoff doc (with first-batch cold-start discipline and `transcript.jsonl` lint) and spawn a fresh agent tab in Herdr or T3 Code at the trusted repo root (never subfolders/worktrees); ships auto-handoff and context-bloat hooks (`hooks/auto-handoff-stop.py`, `hooks/auto-handoff-midturn.py`, `hooks/agy-read-bloat-guard.py`, `hooks/handoff-bash-guard.py`). `herdr-handoff.sh` refuses a doc over 10240 B (`HERDR_HANDOFF_MAX_BYTES`) unless `--force`, and pastes the session core note through `scripts/compact_core_note.py` (2500 B, `HERDR_HANDOFF_CORE_NOTE_MAX_BYTES`; Goal top, newest Key and open Checklist lines). |
-| **agy-worker** | Two-mode execution: (1) native in-session AGY multi-agent orchestration (`invoke_subagent`, `define_subagent`, `send_message`, `Workspace: "share"|"branch"`) with 80/20 Flash (`gemini-3.8-flash-high`) vs Frontier Argon (`gemini-4-argon`) tiering; (2) external CLI dispatch via `dispatch-worker --agent agy` with quota guarding and verify gates. Binaries: `dispatch-agy-worker`, `dispatch-cursor-worker`, `dispatch-worker`. |
+| **agy-worker** | Two-mode execution: (1) native in-session AGY multi-agent orchestration (`invoke_subagent`, `define_subagent`, `send_message`, `Workspace: "share"|"branch"`) with 80/20 Flash (`gemini-3.8-flash-high`) vs Frontier Neon (`gemini-4-neon`) tiering; (2) external CLI dispatch via `dispatch-worker --agent agy` with quota guarding and verify gates. Binaries: `dispatch-agy-worker`, `dispatch-cursor-worker`, `dispatch-worker`. |
 | **url-state-resilience** | Enforces URL-as-State, deep-linking, and reload resilience across web dashboards and SPAs; provides `check-url-state.sh` linter and `url-state-guard.py` hook for non-regression. |
 | **macos-audio-hud** | Engineering standards for macOS native floating HUDs and real-time CoreAudio/AVFoundation voice companion clients (`AUVoiceProcessing`, channel 0 extraction, dynamic converters, NSRecursiveLock, floating `NSPanel`, Carbon hotkeys). |
 | **rokid-glasses-companion** | Engineering standards and hardware trap mitigations for Rokid AI Smart Glasses and Android AR wearables (direct Wi-Fi WebSocket architecture, `AudioSource.MIC` + AGC/limiter, walkie-talkie echo suppression, raw key debouncing, priority 999 `KeyReceiver`). |
@@ -97,7 +97,7 @@ When running inside Google Antigravity (`agy`), orchestrators use native subagen
 
 #### 80/20 Flash-First Tiering:
 - **80% Fast Worker Tier (`Model: "flash"` / `gemini-3.8-flash-high`)**: Fast exploration (`graft`), `.drawio` XML authoring, HTML rendering, plan implementers and their one fix round, test verification (`Verify`), and simplification (`/simplify`).
-- **20% Frontier Tier (`Model: "inherit"` / `gemini-4-argon`)**: Thin orchestrator thinking/planning, Step 3 adversarial review (`code-reviewer`), and the second (last) fix round on a still-open Critical/Important finding.
+- **20% Frontier Tier (`Model: "inherit"` / `gemini-4-neon`)**: Thin orchestrator thinking/planning, Step 3 adversarial review (`code-reviewer`), and the second (last) fix round on a still-open Critical/Important finding.
 
 ### Mode 2: External CLI Dispatch (`dispatch-worker`)
 
@@ -130,7 +130,7 @@ export AI_AGENT_AUTO_DISPATCH_SKILL_DISPATCH_ROUTING_PREFERENCE="cursor:gemini-3
 
 ### Thinking tasks (`dispatch-thinker`)
 
-`dispatch-thinker` (= `dispatch-worker --capability deep-design-v1`; `--think` uses the same routing) sends deep-reasoning work to **Frontier Tier models: Claude Opus 5.5 or Gemini 4 Argon (`gemini-4-argon`)**. Reasoning effort defaults to **`medium`** (`--effort` on CLI overrides). Claude runs least-privilege (read tools + Write/Edit only; no Bash or web). `dispatch-thinker` exits `12` (fail closed) when neither frontier thinker is available or an unsupported model is requested. `--agent claude` or `--agent agy` pins the provider.
+`dispatch-thinker` (= `dispatch-worker --capability deep-design-v1`; `--think` uses the same routing) sends deep-reasoning work to **Frontier Tier models: Claude Opus 5.5 or Gemini 4 Neon (`gemini-4-neon-high`)**. Reasoning effort defaults to **`medium`** (`--effort` on CLI overrides). Claude runs least-privilege (read tools + Write/Edit only; no Bash or web). `dispatch-thinker` exits `12` (fail closed) when neither frontier thinker is available or an unsupported model is requested. `--agent claude` or `--agent agy` pins the provider.
 
 | Env var | Default | Purpose |
 | :--- | :--- | :--- |
