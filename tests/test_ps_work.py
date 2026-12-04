@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 
+from stub_exec import write_stub
+
 
 COMMAND = Path(__file__).resolve().parents[1] / "bin" / "ps-work"
 
@@ -65,8 +67,7 @@ else:
 """)
     for name in ("vault-engine", "psrw"):
         path = tmp_path / name
-        path.write_text(fake.read_text())
-        path.chmod(0o755)
+        write_stub(path, fake.read_text())
 
     def run(*args):
         env = {**os.environ, "FIXTURE_ROOT": str(tmp_path)}

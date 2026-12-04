@@ -13,12 +13,13 @@ Covers:
 (7) Source never invokes 'board'.
 """
 import os
-import stat
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+from stub_exec import write_stub
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = REPO_ROOT / "bin" / "progress-sync"
@@ -46,8 +47,7 @@ class TestProgressSync(unittest.TestCase):
         bin_dir = self.tmp_path / "fake_bin"
         bin_dir.mkdir(parents=True, exist_ok=True)
         self.fake_herdr = bin_dir / "fake-herdr"
-        self.fake_herdr.write_text(FAKE_HERDR_SCRIPT)
-        self.fake_herdr.chmod(self.fake_herdr.stat().st_mode | stat.S_IXUSR)
+        write_stub(self.fake_herdr, FAKE_HERDR_SCRIPT)
 
         self.fake_log = self.tmp_path / "herdr.log"
 

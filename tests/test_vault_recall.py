@@ -10,6 +10,8 @@ import time
 import unittest
 from pathlib import Path
 
+from stub_exec import write_stub
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 HOOK = REPO_ROOT / "skills" / "agentic-vault" / "hooks" / "vault-recall.py"
 
@@ -35,8 +37,7 @@ class TestVaultRecall(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.dir = Path(self.tmp.name)
         self.stub = self.dir / "vault-engine"
-        self.stub.write_text(STUB)
-        self.stub.chmod(self.stub.stat().st_mode | stat.S_IEXEC)
+        write_stub(self.stub, STUB)
         self.query_file = self.dir / "query.txt"
         self.cwd_file = self.dir / "cwd.txt"
         self.state = self.dir / "state"
@@ -156,11 +157,10 @@ class TestVaultRecall(unittest.TestCase):
     def test_query_passes_limit_2(self):
         arg_file = self.dir / "args.json"
         engine = self.dir / "inspecting-engine"
-        engine.write_text(f"""#!/usr/bin/env python3
+        write_stub(engine, f"""#!/usr/bin/env python3
 import json, sys
 open({repr(str(arg_file))}, "w").write(json.dumps(sys.argv[1:]))
 """)
-        engine.chmod(engine.stat().st_mode | stat.S_IEXEC)
         self.run_hook(engine=engine)
         args = json.loads(arg_file.read_text())
         self.assertIn("--limit", args)
