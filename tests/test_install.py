@@ -711,7 +711,7 @@ def test_install_schedule_never_restores_a_broken_previous_plist(tmp_path: Path)
     stub_dir.mkdir()
     (stub_dir / "launchctl").write_text('#!/bin/sh\nif [ "$1" = "bootstrap" ]; then exit 1; fi\nexit 0\n')
     (stub_dir / "launchctl").chmod(0o755)
-    if not shutil.which("plutil"):
+    if not shutil.which("plutil", path="/usr/bin:/bin"):
         # Must really lint: an always-pass stub would accept the broken plist, back it up and restore it.
         plutil_stub = stub_dir / "plutil"
         plutil_stub.write_text(

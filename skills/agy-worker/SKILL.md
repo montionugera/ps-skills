@@ -115,7 +115,7 @@ dispatch-worker --agent agy --escalate --task "Fix complex concurrency race in s
 # There is no fallback thinker: a failed run is reported as a failure.
 # Defaults reasoning effort to 'medium' (--effort overrides, or THINK_EFFORT / AGY_THINK_EFFORT env vars).
 # Fails closed (exit code 12) if neither frontier model is available or an ineligible model is specified.
-dispatch-thinker --agent agy --model gemini-4-argon --task "Synthesize multi-wave portal architecture" \
+dispatch-thinker --agent agy --model gemini-4-neon-high --task "Synthesize multi-wave portal architecture" \
   --context docs/specs/hub.md \
   --output-file /tmp/portal-synthesis.md
 
@@ -290,7 +290,7 @@ Inside AGY, never shell out to `dispatch-worker`. Use native tools with fit-to-t
    )
    ```
 4. **Step 3 Adversarial Review Gate**:
-   Always run reviews on the Frontier Tier (`Model: "inherit"` / `gemini-4-argon`):
+   Always run reviews on the Frontier Tier (`Model: "inherit"` / `gemini-4-neon`):
    ```json
    define_subagent(
      name: "code-reviewer",

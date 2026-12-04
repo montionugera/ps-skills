@@ -38,8 +38,8 @@ When orchestrating inside Google Antigravity (`agy`):
      ]
    )
    ```
-2. **Spec Synthesis & Review Gate (`Model: "inherit"` / Argon)**:
-   Keep spec synthesis and decision grilling on the frontier `gemini-4-argon` thread. Run `self-grill-audit` using a dedicated Frontier subagent (`Model: "inherit"`).
+2. **Spec Synthesis & Review Gate (`Model: "inherit"` / Neon)**:
+   Keep spec synthesis and decision grilling on the frontier `gemini-4-neon` thread. Run `self-grill-audit` using a dedicated Frontier subagent (`Model: "inherit"`).
 3. **Downstream Execution Dispatch (`enable_subagent_tools: true`)**:
    When approved slices proceed to execution via `epic-run`:
    - Subagents run with `Workspace: "branch"` or `Workspace: "share"`.

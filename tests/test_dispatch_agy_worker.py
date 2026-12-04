@@ -1566,7 +1566,7 @@ class TestThinkerRouting(unittest.TestCase):
     def _run(self, *extra, env_extra=None, capability=True):
         env = {k: v for k, v in os.environ.items()
                if k not in ("DISPATCH_THINKER_SKIP_CLAUDE", "CLAUDE_THINK_MODEL", "CODEX_THINK_MODEL",
-                            "THINK_EFFORT", "CLAUDE_THINK_EFFORT", "CODEX_THINK_EFFORT", "DISPATCH_EFFORT")}
+                            "AGY_THINK_MODEL", "AGY_CARBON_MODEL", "THINK_EFFORT", "CLAUDE_THINK_EFFORT", "CODEX_THINK_EFFORT", "DISPATCH_EFFORT")}
         env["PATH"] = f"{self.fake_bin}:/usr/bin:/bin"
         env.update(env_extra or {})
         return subprocess.run(
