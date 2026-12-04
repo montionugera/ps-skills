@@ -117,7 +117,7 @@ dispatch-worker --priority "cursor:gemini-3.8-flash > agy" --allow-on-demand --t
 # Run in an isolated temporary git worktree (default worker: gemini-3.8-flash-high)
 dispatch-worker --agent agy --isolated --task "Refactor module X"
 
-# Escalate to frontier Gemini 4 Argon for Round 3 fixes or complex tasks
+# Escalate to the frontier AGY model for a complex task, or for the second (last) fix round on an open Critical/Important finding
 dispatch-worker --agent agy --escalate --isolated --task "Fix complex concurrency race"
 ```
 

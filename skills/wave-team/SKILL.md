@@ -97,6 +97,7 @@ Use `--base <base-sha>` in isolated-branch mode (checks tracked diffs plus untra
   - Record each defect fingerprint in `.claude/state/wave-ledger.json` (`wave_n`, `defect_fingerprints`, `strike_count`, `regressions`).
   - Run `validate_org.py check-ledger .claude/state/wave-ledger.json`.
   - **Hard-stop** and escalate or switch upstream approach when `strike_count >= 3` for any defect class OR fixing A breaks B twice (`regressions >= 2`).
+  - This is global rule 6's trial-and-error breaker, counted per defect class across waves. It is not a fix-round allowance: inside one wave, a code review still gets ONE fix round and ONE scoped re-review, plus a second round only for a still-open Critical or Important finding (`subagent-driven-development`).
 
 ---
 
