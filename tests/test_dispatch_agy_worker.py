@@ -16,6 +16,9 @@ import unittest
 from unittest import mock
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from stub_exec import write_stub  # noqa: E402
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 BIN_DIR = REPO_ROOT / "bin"
 SCRIPT_PATH = BIN_DIR / "dispatch-agy-worker"
@@ -2588,8 +2591,7 @@ class FakeAgyBase(unittest.TestCase):
                        cwd=self.repo, check=True)
         fake_bin = self.tmp / "bin"
         fake_bin.mkdir()
-        (fake_bin / "agy").write_text(FAKE_AGY, encoding="utf-8")
-        (fake_bin / "agy").chmod(0o755)
+        write_stub(fake_bin / "agy", FAKE_AGY)
         self.plan = self.tmp / "plan.json"
         self.calls_log = self.tmp / "calls.log"
         self.events = self.tmp / "events.jsonl"
