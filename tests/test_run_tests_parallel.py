@@ -21,13 +21,22 @@ def test_parse_swapusage_pct():
     assert rtp.parse_swapusage_pct("unparseable") is None
 
 
-def test_choose_worker_count_swap_aware():
-    assert rtp.choose_worker_count(None, swap_pct=90.0, cpu_count=8) == 2
-    assert rtp.choose_worker_count(None, swap_pct=85.0, cpu_count=8) == 2
-    assert rtp.choose_worker_count(None, swap_pct=84.9, cpu_count=8) == 4
-    assert rtp.choose_worker_count(None, swap_pct=None, cpu_count=8) == 4
+def test_choose_worker_count_pressure_aware():
+    assert rtp.choose_worker_count(None, swap_pct=90.0, cpu_count=14, mem_free_pct=49.0, swap_used_mb=9000.0) == 7
+    assert rtp.choose_worker_count(None, swap_pct=90.0, cpu_count=8) == 4
+    assert rtp.choose_worker_count(None, cpu_count=14, mem_free_pct=19.0) == 2
+    assert rtp.choose_worker_count(None, cpu_count=14, mem_free_pct=20.0) == 7
+    assert rtp.choose_worker_count(None, cpu_count=14, mem_free_pct=60.0, swap_used_mb=16384.0) == 2
+    assert rtp.choose_worker_count(None, cpu_count=32) == 8
     assert rtp.choose_worker_count(None, swap_pct=10.0, cpu_count=2) == 2
     assert rtp.choose_worker_count(6, swap_pct=95.0, cpu_count=4) == 4
+
+
+def test_parse_pressure_outputs():
+    assert rtp.parse_mem_free_pct("System-wide memory free percentage: 49%") == 49.0
+    assert rtp.parse_mem_free_pct("garbage") is None
+    assert rtp.parse_swap_used_mb("total = 20480.00M  used = 2.00G  free = 18.00G") == 2048.0
+    assert rtp.parse_swap_used_mb("garbage") is None
 
 
 def test_run_parallel_unittest_pass_and_fail(tmp_path: Path, capsys):
