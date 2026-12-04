@@ -1,6 +1,6 @@
 ---
 name: handoff
-description: "Compact the current conversation into a high-density, action-first handoff document (zero-indirection, self-contained frontier) and auto-spawn a new tab/agent in Herdr or T3Code. Supports AGY native auto-handoff hooks."
+description: "Compact the session into an action-first handoff doc and auto-spawn a new Herdr/T3Code tab and agent. Supports AGY native auto-handoff hooks."
 argument-hint: "[agent-kind (e.g. opencode, claude, codex, gemini, agy, t3code)] [--multiplexer herdr|t3|auto] [--topic <2-5 words>] [goal or next step instructions]"
 ---
 
@@ -51,11 +51,12 @@ A Claude Code Stop hook runs this skill end to end once context reaches `CLAUDE_
 6. **No Raw Transcript Logs & Turn-1 Cold-Start Discipline (mandatory, added 2026-11-15):**
    - ❌ **NEVER** reference raw `transcript.jsonl` or `.system_generated/logs/` paths in the handoff doc — summarize subagent verdicts in `## Late results` instead (reading raw JSONL dumps burns +50K tokens in Turn 1).
    - 🎯 **Target doc size ≤ 4 KB - 6 KB:** The new session pays for the entire handoff doc in Turn 0 prompt tokens.
+   - **Hard cap 10 KB:** `herdr-handoff.sh` measures the doc as you wrote it (before it adds Section 0) and refuses a doc over 10240 B with `handoff_too_large`, before it touches the doc or opens a tab. Trim it. Only when a larger doc is truly unavoidable, re-run with `--force`. `--dry-run` only warns.
    - ⚡ **First tool batch ≤ 15K tokens.** Claim first. On success run Section 4.1, then carry on with permitted roadmap work in the same turn. Stop on a failed claim or a stated stop condition. Read only what the next step needs.
 7. **Session Core Note travels with every handoff (mandatory, added 2026-11-19):**
    - A handoff doc is rewritten at every hop, so the owner's goal, design frames and checklist get paraphrased away (observed 2026-11-19: a child session asked the owner a design question they had already answered two hops earlier). The fix is one durable file per **work stream** that is never rewritten from memory: `~/.local/state/handoff/core-notes/<repo>--<stream-slug>.md`.
    - It holds only three things: **Goal** (the owner's objective, verbatim, with date), **Key** (standing decisions, frames and corrections from the owner, one dated line each, with where it was said), **Checklist** (`- [ ]` / `- [x]` items toward the goal). Target ≤ 60 lines; it is not a log and not a status report.
-   - Every handoff doc carries the line `**Core note:** <absolute path>` under the `**Worktree:**` line. `herdr-handoff.sh` pastes the file into the child prompt (and warns when the line or file is missing), so the child needs no extra read.
+   - Every handoff doc carries the line `**Core note:** <absolute path>` under the `**Worktree:**` line. `herdr-handoff.sh` pastes the note into the child prompt through `scripts/compact_core_note.py` (and warns when the line or file is missing), so the child needs no extra read. A note within 2500 B goes in verbatim; a larger one keeps the top of `## Goal` (≤ 900 B), the newest active `## Key` lines (≤ 900 B) and the open or newest `## Checklist` lines (≤ 500 B), drops ticked `- [x]` and struck `~~...~~` lines, and ends with a pointer to the full file. The note on disk is never changed.
    - **Rules that stop sessions clashing:** (a) **one stream, one file, one path** — the path is chosen once when the stream starts and is copied unchanged into every later handoff; never create a second note for a stream that already has one, never copy the note; (b) **different streams get different files** — a session that starts unrelated work starts a new note, it does not append to the one it inherited; (c) **only the session that holds the handoff claim writes**; subagents and side sessions report back and the owner session edits; (d) **Goal and Key are append-only** — add a dated line, strike a superseded one with `~~...~~ (superseded <date>)`, never delete or reword the owner's words; checklist items are ticked, not removed; (e) edit with the Edit tool on the exact line (no whole-file rewrite from memory); (f) write a Key line in the same turn the owner states the decision, not at handoff time.
    - No core note yet when you hand off: create it first from the session (Goal verbatim, the owner's decisions, the open checklist), then write the handoff doc.
 

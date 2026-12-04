@@ -1,6 +1,6 @@
 ---
 name: agy-worker
-description: "Use when a task is bulk mechanical work a brief fully specifies. Supports two modes: (1) native in-session AGY multi-agent orchestration (invoke_subagent with fit-to-task model selection between fast and frontier tiers), and (2) external CLI dispatch via dispatch-worker --agent agy with quota guarding and verify gates."
+description: "Use for bulk mechanical work a brief fully specifies: native AGY invoke_subagent (fit-to-task fast/frontier) or dispatch-worker --agent agy with quota guard and verify gates."
 argument-hint: "[task prompt] [--agent agy] [--escalate] [--cwd <dir>] [--verify-cmd <cmd>] [--acceptance-file <file>] [--timeout <seconds>]"
 ---
 

@@ -1,11 +1,6 @@
 ---
 name: ps-release-workflow-unclaim
-description: |
-  Use when the user wants to abandon or release a claimed feature (F-NNN) in a
-  ps-release-workflow repo — "abandon this feature", "unclaim F-NNN", "release
-  my claim", or cleaning up a stale claim whose worktree is gone. Removes the
-  worktree, clears the ledger + catalog claim, and ALWAYS keeps the feature
-  branch. To take over a claim instead of abandoning it, use claim --resume.
+description: "Use to abandon a claimed feature (\"unclaim F-NNN\", \"release my claim\", stale claim) in a ps-release-workflow repo. Keeps the branch; to take over use claim --resume."
 ---
 
 # ps-release-workflow:unclaim

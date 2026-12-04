@@ -1,13 +1,6 @@
 ---
 name: ps-release-workflow-claim
-description: |
-  Use BEFORE implementing a refined feature (F-NNN) in a ps-release-workflow
-  repo. Atomically claims the feature for your session and creates an isolated
-  per-feature worktree with a working-feature.json owner marker. Also use with
-  --resume to re-own an already-claimed feature (fresh session resuming
-  in-flight work, or after the guard blocks with "claim --resume F-NNN").
-  After this skill: hint to implement via /subagent-driven-development.
-  Chained automatically only by the epic-run skill, for slices a human allowlisted.
+description: "Use BEFORE implementing a refined F-NNN in a ps-release-workflow repo: claims it into an isolated worktree; --resume re-owns it. Chained only by epic-run for allowlisted slices."
 ---
 
 # ps-release-workflow:claim

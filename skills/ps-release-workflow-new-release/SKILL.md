@@ -1,10 +1,6 @@
 ---
 name: ps-release-workflow-new-release
-description: |
-  Use BEFORE starting a new release cycle in a ps-release-workflow repo.
-  Opens release/<v>, marks .release.json in_progress, and creates the
-  long-lived _release worktree that backlog metadata commits route through.
-  After this skill: hint to claim a feature.
+description: "Use BEFORE starting a new release cycle in a ps-release-workflow repo: opens release/<v> and its long-lived _release worktree."
 ---
 
 # ps-release-workflow:new-release

@@ -1,11 +1,6 @@
 ---
 name: ps-release-workflow-status
-description: |
-  Use when the user asks "what's the status of the release?", "what's in
-  flight?", "what should I claim next?", or any what's-going-on question in a
-  ps-release-workflow repo. Prints a one-screen report: release line, features
-  table (with owners, worktrees, drift flags), idea backlog counts, and a
-  state-chosen Next hint. Read-only; safe to run anytime.
+description: "Use for release status questions (\"what's in flight?\", \"what should I claim next?\") in a ps-release-workflow repo. Read-only one-screen report."
 ---
 
 # ps-release-workflow:status

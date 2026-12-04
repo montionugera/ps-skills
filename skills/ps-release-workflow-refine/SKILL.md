@@ -1,12 +1,6 @@
 ---
 name: ps-release-workflow-refine
-description: |
-  Use BEFORE promoting a captured idea (I-NNN) into the refined backlog
-  in a ps-release-workflow repo. Mints F-NNN, copies the idea folder into
-  refined_backlog/, and commits on the release branch via the _release
-  worktree. Refine ONLY an idea that already has a solid, approved spec —
-  never auto-chain idea -> refine -> claim.
-  Sole exception: the epic-run skill, for slices a human allowlisted.
+description: "Use BEFORE promoting an idea (I-NNN) with an approved spec into a refined F-NNN in a ps-release-workflow repo. Never auto-chain idea -> refine -> claim (sole exception: epic-run)."
 ---
 
 # ps-release-workflow:refine

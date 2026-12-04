@@ -1,6 +1,6 @@
 ---
 name: wave-team
-description: "Contract-first multi-domain wave orchestration with MECE file ownership, independent falsifier VETO gates, and persistent 3-strike circuit breaker. Auto-loads when a repo has .claude/team-org.json (or legacy docs/studio/agent-org.json) and the task spans parallel domains + integrator, 3D/visual multi-asset pipelines, or >=2 failed fix rounds. Supports init, run, and update modes across Claude Code, AGY, and Codex."
+description: "Contract-first multi-domain waves (MECE ownership, falsifier VETO, 3-strike breaker; init/run/update). Auto-loads with .claude/team-org.json: parallel lanes, 3D, >=2 failed fixes."
 argument-hint: "[init | run | update] [task description]"
 ---
 
