@@ -14,8 +14,9 @@ def ps(n_t3=0, n_py=0, n_shell=0):
     return shim("\n".join(L))
 def swap(used, total=10240.0): return shim(f"total = {total:.2f}M  used = {used:.2f}M  free = {total-used:.2f}M  (encrypted)")
 def memfree(pct): return shim(f"System-wide memory free percentage: {pct}%")
-def run(tool, n_t3=0, n_py=0, n_shell=0, used=1000.0, free=5, **env):
-    e = dict(os.environ, AGENT_GUARD_PS_CMD=ps(n_t3, n_py, n_shell), AGENT_GUARD_SWAP_CMD=swap(used), AGENT_GUARD_MEMFREE_CMD=memfree(free), **env)
+def vmpressure(lvl): return shim(f"{lvl}")
+def run(tool, n_t3=0, n_py=0, n_shell=0, used=1000.0, free=5, vmp=1, **env):
+    e = dict(os.environ, AGENT_GUARD_PS_CMD=ps(n_t3, n_py, n_shell), AGENT_GUARD_SWAP_CMD=swap(used), AGENT_GUARD_MEMFREE_CMD=memfree(free), AGENT_GUARD_VMPRESSURE_CMD=vmpressure(vmp), **env)
     r = subprocess.run(["bash", str(HOOK)], input=json.dumps({"tool_name": tool, "tool_input": {}}), capture_output=True, text=True, env=e)
     return json.loads(r.stdout)["hookSpecificOutput"] if r.stdout.strip() else None
 class GuardTest(unittest.TestCase):
@@ -28,7 +29,13 @@ class GuardTest(unittest.TestCase):
         self.assertEqual(run("delegate_task", n_t3=4)["permissionDecision"], "deny")
         self.assertNotIn("permissionDecision", run("Agent", n_t3=4))
     def test_swap_deny_beats_everything(self):
-        o = run("Agent", used=9100.0); self.assertEqual(o["permissionDecision"], "deny"); self.assertIn("swap is 0.89 full", o["permissionDecisionReason"])
+        o = run("Agent", used=9100.0, free=7); self.assertEqual(o["permissionDecision"], "deny"); self.assertIn("swap is 0.89 full", o["permissionDecisionReason"])
+    def test_high_swap_with_8_to_11pct_free_warns_but_allows(self):
+        o = run("Agent", used=9100.0, free=10, vmp=2); self.assertNotIn("permissionDecision", o); self.assertIn("one agent", o["additionalContext"])
+        o8 = run("Agent", used=9100.0, free=8, vmp=2); self.assertNotIn("permissionDecision", o8); self.assertIn("one agent", o8["additionalContext"])
+    def test_critical_vm_pressure_denies_below_10pct_free(self):
+        o = run("Agent", used=1000.0, free=9, vmp=4); self.assertEqual(o["permissionDecision"], "deny"); self.assertIn("vm_pressure=4", o["permissionDecisionReason"])
+        self.assertNotIn("permissionDecision", run("Agent", used=1000.0, free=10, vmp=4))
     def test_full_swap_alone_does_not_deny_while_memory_is_free(self):
         self.assertNotIn("permissionDecision", run("Agent", used=9100.0, free=60))
     def test_swap_warning_in_context(self):

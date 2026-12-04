@@ -9,9 +9,10 @@
 # Env: AGENT_MAX_WORKERS (default 12), T3_MAX_THREADS (default 4), AGENT_SWAP_DENY (default 0.85 of swap total),
 #      AGENT_SWAP_WARN (default 0.70; warns only when free memory is under AGENT_MEM_WARN_MIN, default 15),
 #      AGENT_CONCURRENCY_GUARD=off to disable,
-#      AGENT_GUARD_PS_CMD / AGENT_GUARD_SWAP_CMD (tests: fake ps / fake sysctl).
-#      AGENT_MEM_FREE_MIN (default 12): swap alone never denies; macOS keeps swap allocated after pressure ends,
-#      so deny only when free memory % (memory_pressure) is also below this. AGENT_GUARD_MEMFREE_CMD fakes it in tests.
+#      AGENT_GUARD_PS_CMD / AGENT_GUARD_SWAP_CMD / AGENT_GUARD_VMPRESSURE_CMD (tests: fake ps / sysctl).
+#      AGENT_MEM_FREE_MIN (default 8), AGENT_VM_PRESSURE_DENY (default 4, Critical) + AGENT_VM_PRESSURE_FREE_MIN (10):
+#      swap alone never denies; macOS keeps swap allocated after pressure ends, so deny only when
+#      (swap >= DENY && free < 8%) OR (vm_pressure_level >= 4 && free < 10%). AGENT_GUARD_MEMFREE_CMD fakes free %.
 set -u
 [ "${AGENT_CONCURRENCY_GUARD:-on}" = "off" ] && exit 0
 MAXW="${AGENT_MAX_WORKERS:-12}"; MAXT3="${T3_MAX_THREADS:-4}"; DENY="${AGENT_SWAP_DENY:-0.85}"; WARN="${AGENT_SWAP_WARN:-0.70}"
@@ -42,9 +43,13 @@ case "$TOOL" in delegate_task|mcp__t3-code__delegate_task)
     deny "Rule 8: Opus 5.5 runs at effort medium (got ${OPUS_EFFORT}). Re-send with effort medium, or set AGENT_OPUS_EFFORT_GUARD=off if the user asked for ${OPUS_EFFORT}."
   fi ;;
 esac
-MEMFREE_CMD="${AGENT_GUARD_MEMFREE_CMD:-memory_pressure}"; MEMMIN="${AGENT_MEM_FREE_MIN:-12}"
+MEMFREE_CMD="${AGENT_GUARD_MEMFREE_CMD:-memory_pressure}"; MEMMIN="${AGENT_MEM_FREE_MIN:-8}"
+VMPRES_CMD="${AGENT_GUARD_VMPRESSURE_CMD:-sysctl -n kern.memorystatus_vm_pressure_level}"
+VMPRES_DENY="${AGENT_VM_PRESSURE_DENY:-4}"; VMPRES_FREE="${AGENT_VM_PRESSURE_FREE_MIN:-10}"
 MEMFREE="$($MEMFREE_CMD 2>/dev/null | awk -F: '/free percentage/{gsub(/[ %]/,"",$2); print $2}')"; [ -n "$MEMFREE" ] || MEMFREE=0
-awk -v r="$SWAPR" -v d="$DENY" -v f="$MEMFREE" -v m="$MEMMIN" 'BEGIN{exit !(r+0>=d+0 && f+0<m+0)}' && deny "Agent budget: swap is ${SWAPR} full (deny at ${DENY}) and only ${MEMFREE}% memory free (min ${MEMMIN}). The machine is already paging; another agent will freeze it. Wait for running work to finish or close idle sessions before dispatching. Override: AGENT_SWAP_DENY."
+VMPRES="$($VMPRES_CMD 2>/dev/null | tr -dc '0-9')"; [ -n "$VMPRES" ] || VMPRES=0
+awk -v r="$SWAPR" -v d="$DENY" -v f="$MEMFREE" -v m="$MEMMIN" -v p="$VMPRES" -v pd="$VMPRES_DENY" -v pf="$VMPRES_FREE" \
+  'BEGIN{exit !((r+0>=d+0 && f+0<m+0) || (p+0>=pd+0 && f+0<pf+0))}' && deny "Agent budget: swap is ${SWAPR} full, vm_pressure=${VMPRES} (deny at >=${VMPRES_DENY} with <${VMPRES_FREE}% free), and only ${MEMFREE}% memory free (min ${MEMMIN}%). The machine is under critical memory pressure; wait for running work to finish or close idle sessions before dispatching. Override: AGENT_MEM_FREE_MIN."
 [ "$WORKERS" -ge "$MAXW" ] && deny "Agent budget: ${WORKERS} worker agents already run machine-wide (limit ${MAXW}, AGENT_MAX_WORKERS). Wait for one to finish with a single blocking wait, then dispatch."
 case "$TOOL" in delegate_task|mcp__t3-code__delegate_task|mcp__t3-code__t3_thread_launch) [ "$T3COUNT" -ge "$MAXT3" ] && deny "T3 concurrency cap: ${T3COUNT} T3 Code agent threads already run (limit ${MAXT3}, T3_MAX_THREADS). Block once on t3_thread_wait, then launch." ;; esac
 # subagents/*.meta.json gains "finished":true when an agent ends; a crashed agent never does, so a log idle for
