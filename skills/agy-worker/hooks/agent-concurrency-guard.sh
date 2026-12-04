@@ -6,14 +6,15 @@
 # It also caps review fan-out: a reviewer-type Agent whose brief says `RISK: R2` is denied while another reviewer
 # runs in this session (Rule 7: R2 gets ONE consolidated reviewer). Off switch: AGENT_R2_REVIEW_GUARD=off.
 # A "worker" is a claude CLI whose parent is not an interactive shell/terminal (so your own tabs don't count).
-# Env: AGENT_MAX_WORKERS (default 8), T3_MAX_THREADS (default 4), AGENT_SWAP_DENY (default 0.85 of swap total),
-#      AGENT_SWAP_WARN (default 0.70), AGENT_CONCURRENCY_GUARD=off to disable,
+# Env: AGENT_MAX_WORKERS (default 12), T3_MAX_THREADS (default 4), AGENT_SWAP_DENY (default 0.85 of swap total),
+#      AGENT_SWAP_WARN (default 0.70; warns only with free memory under AGENT_MEM_WARN_MIN, default 25,
+#      or >= 16384 MB swapped), AGENT_CONCURRENCY_GUARD=off to disable,
 #      AGENT_GUARD_PS_CMD / AGENT_GUARD_SWAP_CMD (tests: fake ps / fake sysctl).
 #      AGENT_MEM_FREE_MIN (default 20): swap alone never denies; macOS keeps swap allocated after pressure ends,
 #      so deny only when free memory % (memory_pressure) is also below this. AGENT_GUARD_MEMFREE_CMD fakes it in tests.
 set -u
 [ "${AGENT_CONCURRENCY_GUARD:-on}" = "off" ] && exit 0
-MAXW="${AGENT_MAX_WORKERS:-8}"; MAXT3="${T3_MAX_THREADS:-4}"; DENY="${AGENT_SWAP_DENY:-0.85}"; WARN="${AGENT_SWAP_WARN:-0.70}"
+MAXW="${AGENT_MAX_WORKERS:-12}"; MAXT3="${T3_MAX_THREADS:-4}"; DENY="${AGENT_SWAP_DENY:-0.85}"; WARN="${AGENT_SWAP_WARN:-0.70}"
 PS_CMD="${AGENT_GUARD_PS_CMD:-ps -Ao pid,ppid,command}"; SWAP_CMD="${AGENT_GUARD_SWAP_CMD:-sysctl -n vm.swapusage}"
 INPUT="$(head -c 65536 2>/dev/null || true)"
 TOOL="$(printf '%s' "$INPUT" | sed -nE 's/.*"tool_name"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' | head -1)"
@@ -29,6 +30,7 @@ read -r WORKERS T3COUNT <<<"$($PS_CMD 2>/dev/null | awk '
     print w+0, t+0 }')"
 # swap: "total = 10240.00M  used = 9108.94M ..." (sysctl vm.swapusage); ratio used/total
 SWAPR="$($SWAP_CMD 2>/dev/null | awk '{ for(i=1;i<=NF;i++){ if($i=="total"){t=$(i+2)} if($i=="used"){u=$(i+2)} } gsub(/M/,"",t); gsub(/M/,"",u); if(t+0>0) printf "%.2f", u/t; else print "0" }')"
+SWAPUSED="$($SWAP_CMD 2>/dev/null | awk '{ for(i=1;i<=NF;i++) if($i=="used"){u=$(i+2)} gsub(/M/,"",u); printf "%d", u+0 }')"
 deny(){ printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"%s"}}\n' "$1"; exit 0; }
 # Rule 8: Opus thinkers run at effort medium unless the user named another effort in this task.
 case "$TOOL" in delegate_task|mcp__t3-code__delegate_task)
@@ -87,5 +89,7 @@ with open(p + ".lock", "a") as lk:
   return 0
 }
 review_cap
-NOTE=""; awk -v r="$SWAPR" -v w="$WARN" 'BEGIN{exit !(r+0>=w+0)}' && NOTE=" Swap is ${SWAPR} full: keep this to one agent and no screenshots."
-printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","additionalContext":"Agent budget: %s/%s workers machine-wide, %s/%s T3 threads, swap %s full.%s Brief must carry the subagent budget; for T3 delegate_task use mode=async and end your turn immediately so the conversation stays unblocked."}}\n' "$WORKERS" "$MAXW" "$T3COUNT" "$MAXT3" "$SWAPR" "$NOTE"
+# Same calibration as gate_lock.py: a high swap ratio with healthy free memory is macOS keeping old swap, not pressure.
+MEMWARN="${AGENT_MEM_WARN_MIN:-25}"
+NOTE=""; awk -v r="$SWAPR" -v w="$WARN" -v f="$MEMFREE" -v m="$MEMWARN" -v u="${SWAPUSED:-0}" 'BEGIN{exit !((r+0>=w+0 && f+0<m+0) || u+0>=16384)}' && NOTE=" Swap is ${SWAPR} full with ${MEMFREE}% memory free (${SWAPUSED} MB swapped): keep this to one agent and no screenshots."
+printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","additionalContext":"Agent budget: %s/%s workers machine-wide, %s/%s T3 threads, swap %s full, %s%% memory free.%s Brief must carry the subagent budget."}}\n' "$WORKERS" "$MAXW" "$T3COUNT" "$MAXT3" "$SWAPR" "$MEMFREE" "$NOTE"

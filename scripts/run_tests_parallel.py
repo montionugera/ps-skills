@@ -5,10 +5,11 @@ Stdlib-only. Runs each `test_*.py` file in parallel using
 `concurrent.futures.ProcessPoolExecutor`, isolating per-file output,
 printing full tracebacks on failure, and returning non-zero if any fails.
 
-Auto-detects host swap on macOS (`sysctl -n vm.swapusage`):
-  - swap >= 85% -> default 2 workers
-  - swap < 85%  -> default 4 workers
+Auto-detects memory pressure on macOS, calibrated like gate_lock.py:
+  - free memory < 20% (`memory_pressure -Q`) or >= 16384 MB swapped -> 2 workers
+  - otherwise min(8, max(4, cpu_count // 2)) workers
   - always capped by `os.cpu_count()`
+A high swap ratio alone is not pressure: macOS keeps swap allocated after pressure ends.
 
 Runner modes (`--runner`):
   - `auto` (default): uses `python3 -m pytest -q <file>` when pytest is installed
@@ -32,6 +33,9 @@ from pathlib import Path
 SKIP_DIRS = {"__pycache__", ".git", ".venv", "venv", "node_modules", ".pytest_cache"}
 _SWAP_PAIR = re.compile(r"(total|used)\s*=\s*([0-9]+(?:\.[0-9]+)?)\s*([KMGT])", re.IGNORECASE)
 _UNIT_MULT = {"K": 1.0, "M": 1024.0, "G": 1024.0**2, "T": 1024.0**3}
+_MEM_FREE = re.compile(r"free percentage:\s*([0-9]+)", re.IGNORECASE)
+MEM_FREE_MIN_PCT = 20.0
+SWAP_USED_MAX_MB = 16384.0
 
 
 def parse_swapusage_pct(output: str) -> float | None:
@@ -46,22 +50,37 @@ def parse_swapusage_pct(output: str) -> float | None:
     return (values["used"] / values["total"]) * 100.0
 
 
-def detect_swap_pct() -> float | None:
+def parse_swap_used_mb(output: str) -> float | None:
+    values = {k.lower(): float(n) * _UNIT_MULT[u.upper()] for k, n, u in _SWAP_PAIR.findall(output or "")}
+    return values["used"] / 1024.0 if "used" in values else None
+
+
+def parse_mem_free_pct(output: str) -> float | None:
+    m = _MEM_FREE.search(output or "")
+    return float(m.group(1)) if m else None
+
+
+def _darwin_output(*cmd: str) -> str | None:
     if sys.platform != "darwin":
         return None
     try:
-        proc = subprocess.run(
-            ["sysctl", "-n", "vm.swapusage"],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=5,
-        )
+        proc = subprocess.run(list(cmd), capture_output=True, text=True, check=False, timeout=5)
     except (OSError, subprocess.SubprocessError):
         return None
-    if proc.returncode != 0:
-        return None
-    return parse_swapusage_pct(proc.stdout)
+    return proc.stdout if proc.returncode == 0 else None
+
+
+def detect_swap_pct() -> float | None:
+    out = _darwin_output("sysctl", "-n", "vm.swapusage")
+    return parse_swapusage_pct(out) if out is not None else None
+
+
+def detect_pressure() -> tuple[float | None, float | None]:
+    """(free memory %, swap used MB) on macOS; (None, None) elsewhere or when unreadable."""
+    swap = _darwin_output("sysctl", "-n", "vm.swapusage")
+    mem = _darwin_output("memory_pressure", "-Q")
+    return (parse_mem_free_pct(mem) if mem is not None else None,
+            parse_swap_used_mb(swap) if swap is not None else None)
 
 
 def choose_worker_count(
@@ -69,11 +88,16 @@ def choose_worker_count(
     *,
     swap_pct: float | None = None,
     cpu_count: int | None = None,
+    mem_free_pct: float | None = None,
+    swap_used_mb: float | None = None,
 ) -> int:
+    """swap_pct is accepted for old callers but no longer decides: the ratio alone is not pressure."""
     cpus = max(1, cpu_count if cpu_count is not None else (os.cpu_count() or 1))
     if requested is not None:
         return max(1, min(requested, cpus))
-    base = 2 if (swap_pct is not None and swap_pct >= 85.0) else 4
+    pressured = (mem_free_pct is not None and mem_free_pct < MEM_FREE_MIN_PCT) or (
+        swap_used_mb is not None and swap_used_mb >= SWAP_USED_MAX_MB)
+    base = 2 if pressured else min(8, max(4, cpus // 2))
     return max(1, min(base, cpus))
 
 
@@ -161,11 +185,14 @@ def run_parallel(
         return 1
 
     swap_pct = detect_swap_pct()
-    n_workers = choose_worker_count(workers, swap_pct=swap_pct)
+    mem_free_pct, swap_used_mb = detect_pressure()
+    n_workers = choose_worker_count(workers, swap_pct=swap_pct, mem_free_pct=mem_free_pct, swap_used_mb=swap_used_mb)
     n_workers = min(n_workers, len(files))
     effective_runner = resolve_runner(runner)
 
     swap_label = f"{swap_pct:.1f}%" if swap_pct is not None else "n/a"
+    if mem_free_pct is not None:
+        swap_label += f", mem_free={mem_free_pct:.0f}%"
     print(
         f"Running {len(files)} test file(s) with {n_workers} worker(s) "
         f"[runner={effective_runner}, swap={swap_label}]"
