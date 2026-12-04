@@ -639,8 +639,9 @@
     "title": "Warm fresh test stubs so macOS first-exec checks cannot hit 1-2s timeouts",
     "from_idea": "I-067",
     "created_at": "2026-12-04T11:27:02.065815+00:00",
-    "claimed_by": null,
-    "status": "open",
-    "release_version": null
+    "claimed_by": "claude-a6c35399",
+    "status": "claimed",
+    "release_version": null,
+    "claimed_at": "2026-12-04T11:27:02.691278+00:00"
   }
 ]
