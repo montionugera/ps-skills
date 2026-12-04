@@ -399,5 +399,11 @@
     "title": "context diet wave4 handoff and skill frontmatter",
     "created_at": "2026-12-04T09:06:58.766487+00:00",
     "promoted_to": "F-049"
+  },
+  {
+    "id": "I-066",
+    "title": "Fix 13 stale Argon and cross-platform test failures",
+    "created_at": "2026-12-04T10:29:44.593421+00:00",
+    "promoted_to": null
   }
 ]
