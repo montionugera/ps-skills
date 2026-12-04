@@ -1,6 +1,6 @@
 ---
 name: ps-release-workflow-full-promote
-description: "ENTIRE release turnover (\"full promote\", \"ship the release end to end\"): promote, babysit CI, merge (prod deploy), cleanup, next release. Also fires as standing auto-ship."
+description: "Release-manager only: whole release turnover (\"full promote\", \"babysit merge clean + new release\", \"ship the release end to end\"), prod deploy included. Also standing auto-ship."
 ---
 
 # ps-release-workflow:full-promote

@@ -14,9 +14,10 @@ DEFAULT_MAX_BYTES = 2500
 SECTION_RE = re.compile(r"^##\s+(goal|key|checklist)\b", re.IGNORECASE)
 HEADING_RE = re.compile(r"^#{1,2}\s")
 DONE_RE = re.compile(r"^\s*[-*]\s+\[[xX]\]")
-STRUCK_RE = re.compile(r"^\s*(?:[-*]\s+)?(?:\[[ xX]\]\s+)?~~.*~~")
+STRUCK_RE = re.compile(r"^\s*(?:[-*]\s+)?(?:\[[ xX]\]\s+)?~~(?:(?!~~).)*~~\s*(?:\(superseded[^)]*\))?\s*$")
 BUDGETS = {"goal": 900, "key": 900, "checklist": 500}
 LINE_CAP = 240  # one long bullet must not eat a whole section budget
+HEADING_CAP = 160
 HEAD_LINES = 5
 
 
@@ -33,7 +34,7 @@ def clip(s, limit):
 
 
 def footer(n, path):
-    return f"... (+{n} omitted/completed lines in {path}; read only if needed)"
+    return clip(f"... (+{n} omitted/completed lines in {path}; read only if needed)", 300)
 
 
 def take(lines, budget, newest_first, cap=None):
@@ -69,7 +70,9 @@ def parse(lines):
 
 
 def compact_structured(lines, sections, pre, max_bytes, path):
-    title = [l for l in pre if l.startswith("# ")][:1]
+    title = [clip(l, HEADING_CAP) for l in pre if l.startswith("# ")][:1]
+    for sec in sections.values():
+        sec["heading"] = clip(sec["heading"], HEADING_CAP)
     active = {}
     for name, sec in sections.items():
         body = sec["lines"]
@@ -97,7 +100,8 @@ def compact_structured(lines, sections, pre, max_bytes, path):
         if name in sections:
             out.append(sections[name]["heading"])
             out.extend(kept[name][i] for i in sorted(kept[name]))
-    omitted = len(lines) - len(out)
+    clipped = sum(kept[n][i] != active[n][i] for n in kept for i in kept[n])
+    omitted = len(lines) - len(out) + clipped
     if omitted > 0:
         out.append(footer(omitted, path))
     return out
@@ -123,6 +127,8 @@ def compact(raw, max_bytes, path):
             return text
     except UnicodeDecodeError:
         text = raw.decode("utf-8", "replace")
+        if nbytes(text) <= max_bytes:
+            return text
     lines = text.rstrip("\n").split("\n")
     pre, sections = parse(lines)
     if sections:
@@ -130,8 +136,7 @@ def compact(raw, max_bytes, path):
     else:
         out = compact_unstructured(lines, max_bytes, path)
     result = "\n".join(out) + "\n"
-    assert nbytes(result) <= max_bytes, (nbytes(result), max_bytes)
-    return result
+    return result if nbytes(result) <= max_bytes else clip(result, max_bytes - 1) + "\n"
 
 
 def main(argv=None):

@@ -85,6 +85,24 @@ class CompactCoreNoteTest(unittest.TestCase):
         self.assertIn("line 199", out)
         self.assertIn("omitted/completed lines", out)
 
+    def test_oversized_title_and_headings_stay_within_budget(self):
+        body = "# " + "t" * 3000 + "\n## Key " + "h" * 3000 + "\n- newest\n## Goal\n- g\n"
+        self.assert_within(self.run_compact(body))
+
+    def test_only_fully_struck_lines_are_dropped(self):
+        key = "- filler " + "f" * 3000 + "\n- ~~use redis~~ use postgres instead\n- ~~old rule~~ (superseded 2026-12-01)\n"
+        out = self.assert_within(self.run_compact("## Goal\n- g\n## Key\n" + key))
+        self.assertIn("use postgres instead", out)
+        self.assertNotIn("old rule", out)
+
+    def test_small_invalid_utf8_note_passes_through_as_valid_utf8(self):
+        out = self.assert_within(self.run_compact(b"## Goal\n- ok \xff\xfe\n"))
+        self.assertIn("- ok", out)
+
+    def test_clipped_line_still_gets_the_pointer(self):
+        out = self.assert_within(self.run_compact("## Goal\n- " + "g" * 3000 + "\n"))
+        self.assertIn("omitted/completed lines", out)
+
     def test_max_bytes_flag_and_env(self):
         body = "".join(f"line {i:03d} " + "z" * 50 + "\n" for i in range(200))
         self.assert_within(self.run_compact(body, "--max-bytes", "1000"), 1000)

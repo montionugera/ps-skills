@@ -1,6 +1,6 @@
 ---
 name: ps-commu-explain
-description: "Explain, visualize or teach a concept, codebase or design (\"explain X\", \"diagram this\", \"walk me through X\") as a visual page. Not for short answers or durable docs: render-spec."
+description: "Explain or visualize a concept or codebase (\"explain X\", \"diagram this\", \"how does X work\", /ps-commu-explain) as a visual page. Not for short answers or docs (render-spec)."
 ---
 
 # ps-commu-explain

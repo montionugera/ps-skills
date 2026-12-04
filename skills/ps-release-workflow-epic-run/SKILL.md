@@ -1,6 +1,6 @@
 ---
 name: ps-release-workflow-epic-run
-description: "Run an epic (\"epic run E-NNN\", \"chain the approved slices\"): a --slices allowlist through refine, claim, review, ship --no-deploy; stops at a failed gate, never promotes."
+description: "Epic run (\"epic run E-NNN\", \"chain the approved slices\", \"drive this epic to shipped\"): --slices allowlist via refine, claim, ship --no-deploy; stops on gate fail; never promotes."
 argument-hint: "E-NNN --slices I-001,I-002 [--allow-no-precheck]"
 ---
 

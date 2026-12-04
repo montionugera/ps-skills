@@ -290,7 +290,7 @@ fi
 # Measured before the claim section is injected, so the cap is on what the author wrote.
 DOC_BYTES=$(wc -c < "$HANDOFF_PATH" | tr -d ' ')
 DOC_MAX_BYTES="${HERDR_HANDOFF_MAX_BYTES:-10240}"
-[[ "$DOC_MAX_BYTES" =~ ^[0-9]+$ ]] || DOC_MAX_BYTES=10240
+[[ "$DOC_MAX_BYTES" =~ ^[0-9]{1,9}$ ]] && DOC_MAX_BYTES=$((10#$DOC_MAX_BYTES)) || DOC_MAX_BYTES=10240
 if (( DOC_BYTES > DOC_MAX_BYTES )); then
   if [[ "$DRY_RUN" == "true" ]]; then
     echo "⚠️  Handoff doc is ${DOC_BYTES} bytes, over the ${DOC_MAX_BYTES} B hard cap: a real run will refuse it unless --force." >&2
@@ -1465,7 +1465,7 @@ if [[ -n "$CORE_NOTE_PATH" && -s "$CORE_NOTE_PATH" ]]; then
 
 --- BEGIN SESSION CORE NOTE ($CORE_NOTE_PATH) ---
 The owner's goal, standing decisions and checklist for this work stream. Follow it. When the owner adds or changes one, edit THIS file (never a copy) and keep the same path in your own handoff.
-$(python3 "$SCRIPT_DIR/compact_core_note.py" "$CORE_NOTE_PATH" || head -c 2500 "$CORE_NOTE_PATH")
+$(python3 "$SCRIPT_DIR/compact_core_note.py" "$CORE_NOTE_PATH" || LC_ALL=C.UTF-8 iconv -c -f UTF-8 -t UTF-8 < <(head -c 2500 "$CORE_NOTE_PATH") 2>/dev/null || true)
 --- END SESSION CORE NOTE ---"
 else
   echo "⚠️  Handoff doc has no '**Core note:** <path>' line pointing at a non-empty file — the owner's goal, decisions and checklist will not travel with this handoff (see SKILL.md rule 7)." >&2

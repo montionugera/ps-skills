@@ -1,6 +1,6 @@
 ---
 name: agent-mesh-coordination
-description: "Cross-session message bus, TTL resource claims and anti-stall supervisor for Claude Code, AGY, Codex. In-session AGY work: use invoke_subagent."
+description: "Cross-terminal/cross-repo message bus, TTL claims and anti-stall supervisor for Claude Code, AGY, Codex. In-session AGY work: use invoke_subagent."
 ---
 
 # Agent Mesh Coordination (`mesh`)

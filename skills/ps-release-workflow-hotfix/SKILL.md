@@ -1,6 +1,6 @@
 ---
 name: ps-release-workflow-hotfix
-description: "Use for an urgent fix straight to main in a ps-release-workflow repo (\"hotfix\", \"patch main directly\"): creates the sibling worktree, then verify, commit, PR, babysit."
+description: "Urgent fix straight to main in a ps-release-workflow repo (\"hotfix\", \"urgent fix to prod\", \"patch main directly\"): creates the sibling worktree, then verify, commit, PR, babysit."
 ---
 
 # ps-release-workflow:hotfix
