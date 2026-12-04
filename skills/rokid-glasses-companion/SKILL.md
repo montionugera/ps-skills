@@ -1,8 +1,6 @@
 ---
 name: rokid-glasses-companion
-description: |
-  Engineering standards, architecture laws, and hardware trap mitigations for Rokid AI Smart Glasses and Android AR wearable companion clients.
-  Use when: building, debugging, or reviewing apps for Rokid AI Glasses (CXR-S/CXR-L SDK, Android 12) or Android smart glasses, including direct Wi-Fi architecture, AudioSource traps, AGC, walkie-talkie echo suppression, raw key debouncing, and wearable power management.
+description: "Standards for Rokid AI glasses and Android AR companion apps (CXR-S/CXR-L SDK): direct Wi-Fi, AudioSource traps, AGC, echo, key debounce, power."
 ---
 
 # Rokid Smart Glasses & Android AR Wearable Engineering

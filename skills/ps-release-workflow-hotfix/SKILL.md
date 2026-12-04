@@ -1,11 +1,6 @@
 ---
 name: ps-release-workflow-hotfix
-description: |
-  Use when an urgent fix must go straight to main in a ps-release-workflow
-  repo, bypassing the release branch and Gate 2 — "hotfix", "urgent fix to
-  prod", "patch main directly". Creates the sibling worktree the guard
-  requires (editing the main checkout is blocked by location, regardless of
-  branch name), then hands back the verify → commit → PR → babysit checklist.
+description: "Use for an urgent fix straight to main in a ps-release-workflow repo (\"hotfix\", \"patch main directly\"): creates the sibling worktree, then verify, commit, PR, babysit."
 ---
 
 # ps-release-workflow:hotfix

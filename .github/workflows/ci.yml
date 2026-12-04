@@ -77,7 +77,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-      - name: Install pytest
-        run: pip install pytest
+      - name: Install pytest and PyYAML
+        run: pip install pytest pyyaml
       - name: Run tests
         run: scripts/ci.sh dispatch-agy-worker

@@ -1,14 +1,6 @@
 ---
 name: ps-release-workflow-epic-fanout
-description: |
-  Use AFTER an epic (E-NNN) has a solid spec, to split it into slices in a
-  ps-release-workflow repo. Mints one IDEA per slice, tagged to the epic, and
-  commits them on the release branch via the _release worktree. Never mints a
-  feature. Supports AGY parallel subagent research (Model: "flash") and downstream
-  subagent dispatch (Workspace: "branch"|"share", enable_subagent_tools: true).
-  After this skill: brainstorm each slice into its own approved spec before
-  refining it. Only the epic-run skill may chain refine and claim, and only for
-  slices a human allowlisted.
+description: "Use AFTER an epic (E-NNN) has a solid spec to split it into slice ideas on the release branch. Never mints features; only epic-run chains refine/claim, for allowlisted slices."
 argument-hint: "<epic-id> <slice-title-1> <slice-title-2> ..."
 ---
 

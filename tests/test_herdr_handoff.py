@@ -678,6 +678,43 @@ class HerdrHandoffTest(unittest.TestCase):
         self.assertIn("⚠️  Handoff doc is", r.stderr)
         self.assertIn("target <= 4096-6144", r.stderr)
 
+    def test_doc_over_10kb_is_refused_before_any_change(self):
+        body = "# Handoff: x\n## 1\n## 4\n" + ("x" * 10300) + "\n"
+        self.doc.write_text(body)
+        r = self.run_script("--running", "1")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("handoff_too_large", self.ledger.read_text())
+        self.assertIn("hard cap 10240 B", r.stderr)
+        self.assertEqual(self.doc.read_text(), body)
+        self.assertFalse(self.log.exists() and any(l.startswith("tab create") for l in self.log.read_text().splitlines()))
+
+    def test_force_spawns_an_oversized_doc(self):
+        self.doc.write_text("# Handoff: x\n## 1\n## 4\n" + ("x" * 10300) + "\n")
+        r = self.run_script("--running", "1", "--force")
+        self.assertNotIn("handoff_too_large", r.stderr)
+        self.assertTrue(self.tab_create_line())
+
+    def test_dry_run_only_warns_about_an_oversized_doc(self):
+        body = "# Handoff: x\n## 1\n## 4\n" + ("x" * 10300) + "\n"
+        self.doc.write_text(body)
+        r = self.run_script("--dry-run")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("over the 10240 B hard cap", r.stderr)
+        self.assertEqual(self.doc.read_text(), body)
+
+    def test_large_core_note_is_compacted_to_newest_active_lines(self):
+        note = Path(self.tmp.name) / "core.md"
+        key = "".join(f"- (2026-11-{i % 28 + 1:02d}) key {i} " + "k" * 100 + "\n" for i in range(60))
+        note.write_text("# Core Note: x\n## Goal\n- the goal\n## Key\n" + key + "## Checklist\n- [x] finished\n- [ ] still open\n")
+        self.doc.write_text(f"# Handoff: x\n**Core note:** `{note}`\n## 1\n## 4\n")
+        self.run_script("--running", "1")
+        prompt = self.prompt_text()
+        block = prompt[prompt.index("BEGIN SESSION CORE NOTE"):prompt.index("END SESSION CORE NOTE")]
+        self.assertLessEqual(len(block.encode()), 2500 + 400)
+        for want in ("- the goal", "key 59 ", "- [ ] still open", "omitted/completed lines"):
+            self.assertIn(want, block)
+        self.assertNotIn("- [x] finished", block)
+
     def test_doc_referencing_raw_transcript_jsonl_emits_warning(self):
         self.doc.write_text("# Handoff: x\n## 1\n## 4\nCheck logs in ~/.gemini/antigravity-cli/brain/123/.system_generated/logs/transcript.jsonl\n")
         r = self.run_script("--running", "1")
@@ -1098,7 +1135,7 @@ class HerdrHandoffTest(unittest.TestCase):
         self.assertIn(f"TARGET_CWD={sub}\n", r.stdout)
 
     def test_doc_lint_warns_on_stderr_but_never_blocks(self):
-        self.doc.write_text("# Handoff: x\n" + "y" * 13000 + "\n")
+        self.doc.write_text("# Handoff: x\n" + "y" * 8000 + "\n")
         r = self.run_script("--running", "1")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("## 1", r.stderr)

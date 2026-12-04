@@ -1,6 +1,6 @@
 ---
 name: agent-mesh-coordination
-description: Agent-agnostic coordination, cross-session message bus, resource claims with TTL leases, and anti-stall execution supervisor across Claude Code, Antigravity, and Codex. For in-session AGY work, native invoke_subagent + send_message replaces mesh; reserve mesh for cross-terminal / cross-repo coordination.
+description: "Cross-session message bus, TTL resource claims and anti-stall supervisor for Claude Code, AGY, Codex. In-session AGY work: use invoke_subagent."
 ---
 
 # Agent Mesh Coordination (`mesh`)

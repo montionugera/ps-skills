@@ -1,14 +1,6 @@
 ---
 name: ps-release-workflow-full-promote
-description: |
-  Use when the user wants the ENTIRE release turnover in one shot — "full
-  promote", "babysit merge clean + new release", "ship the release end to
-  end". Chains: promote (Gate 2 + PR) → babysit CI → squash-merge (prod
-  deploy) → watch deploy → cleanup → start the NEXT release. Release-manager
-  only. Saying "full promote" IS the standing authorization for the merge +
-  prod deploy it contains. ALSO fires automatically, without asking, when the
-  last feature of the work is verified and none is left (see "Standing
-  auto-ship").
+description: "ENTIRE release turnover (\"full promote\", \"ship the release end to end\"): promote, babysit CI, merge (prod deploy), cleanup, next release. Also fires as standing auto-ship."
 ---
 
 # ps-release-workflow:full-promote

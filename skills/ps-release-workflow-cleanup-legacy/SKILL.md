@@ -1,10 +1,6 @@
 ---
 name: ps-release-workflow-cleanup-legacy
-description: |
-  Use when a ps-release-workflow repo has accumulated old worktrees created
-  outside the toolkit (no working-feature.json marker). Interactively lists
-  each marker-less worktree, shows whether its branch is merged to main, and
-  prompts keep/remove. A one-off housekeeping tool.
+description: "Use when a ps-release-workflow repo has old worktrees without a working-feature.json marker: lists each, shows if merged to main, prompts keep/remove."
 ---
 
 # ps-release-workflow:cleanup-legacy
