@@ -1,11 +1,6 @@
 ---
 name: ps-release-workflow-sync-main
-description: |
-  Use when a hotfix (or any commit) has landed on main while a release is in
-  progress in a ps-release-workflow repo, and release/<v> should carry it now
-  — before the next ship or promote, e.g. to redeploy locally or because
-  `psrw status` says "behind origin/main (hotfix pending sync)". Merges main
-  into release/<v> via the _release worktree and verifies it with Gate 1.
+description: "Use when a hotfix landed on main mid-release and release/<v> needs it now (\"behind origin/main\"): merges main into release/<v> via _release, then runs Gate 1."
 ---
 
 # ps-release-workflow:sync-main

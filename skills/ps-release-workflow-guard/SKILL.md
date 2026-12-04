@@ -1,10 +1,6 @@
 ---
 name: ps-release-workflow-guard
-description: |
-  Use when an edit is blocked in a ps-release-workflow repo, or to understand
-  the PreToolUse guard. Auto-fired by the PreToolUse hook on every mutating
-  tool call — you do not run it by hand. It blocks edits on main of an opted-in
-  repo, and edits in a worktree owned by a different session.
+description: "Use when an edit is blocked in a ps-release-workflow repo or to understand the PreToolUse guard (blocks main and other sessions' worktrees). Auto-fired, not run by hand."
 ---
 
 # ps-release-workflow:guard

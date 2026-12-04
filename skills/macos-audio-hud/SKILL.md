@@ -1,8 +1,6 @@
 ---
 name: macos-audio-hud
-description: |
-  Engineering standards and hard-won practices for native macOS floating HUDs and real-time CoreAudio/AVFoundation voice companion clients.
-  Use when: building, debugging, or reviewing macOS native apps with floating panels, global hotkeys, CoreAudio Voice Processing (AUVoiceProcessing), multi-mic array capture, audio converters, or desktop voice streaming.
+description: "Standards for macOS floating HUDs and CoreAudio/AVFoundation voice clients: panels, hotkeys, AUVoiceProcessing, multi-mic capture, voice streaming."
 ---
 
 # macOS Native Voice HUD & CoreAudio Companion Engineering

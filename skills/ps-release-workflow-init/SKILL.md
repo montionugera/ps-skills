@@ -1,10 +1,6 @@
 ---
 name: ps-release-workflow-init
-description: |
-  Use ONCE per new repo to opt that repo into the ps-release-workflow.
-  Creates .release.json, idea_backlog/, refined_backlog/, gitignores
-  the state dir. Idempotently installs the global routing convention
-  to ~/.claude/CLAUDE.md. Commits the opt-in.
+description: "Use ONCE per repo to opt into ps-release-workflow: creates .release.json and backlogs, installs the routing convention, commits the opt-in."
 ---
 
 # ps-release-workflow:init

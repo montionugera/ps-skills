@@ -1,12 +1,6 @@
 ---
 name: ps-release-workflow-promote
-description: |
-  Use when the in-progress release is full and ready to go to main
-  (release-manager only). Runs Gate 2 (integration.sh, on by default), then
-  opens a PR from release/<v> to main for review + squash-merge (the merge
-  deploys to prod). With --babysit it also watches checks, merges, and cleans
-  up. NOT the terminal step by itself — cleanup (--cleanup-only <version>,
-  after the PR merges) is the actual terminal step of the release lifecycle.
+description: "Use when the in-progress release is ready for main (release-manager only): Gate 2, then a PR from release/<v>; --babysit merges. Cleanup (--cleanup-only <v>) is the terminal step."
 ---
 
 # ps-release-workflow:promote

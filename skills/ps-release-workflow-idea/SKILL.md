@@ -1,12 +1,6 @@
 ---
 name: ps-release-workflow-idea
-description: |
-  Use BEFORE capturing a new idea in a ps-release-workflow repo.
-  Creates I-NNN-<slug> folder with spec/plan/research skeletons and
-  commits the backlog entry on the release branch via the _release worktree.
-  After this skill: brainstorm the idea into a SOLID, approved spec FIRST;
-  refine only once the spec is solid. Never auto-chain idea -> refine -> claim.
-  Sole exception: the epic-run skill, for slices a human allowlisted.
+description: "Use BEFORE capturing a new idea (I-NNN) in a ps-release-workflow repo. Brainstorm a solid spec first; never auto-chain idea -> refine -> claim (sole exception: epic-run)."
 ---
 
 # ps-release-workflow:idea

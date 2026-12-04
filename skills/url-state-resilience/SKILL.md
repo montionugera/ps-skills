@@ -1,9 +1,6 @@
 ---
 name: url-state-resilience
-description: |
-  Enforces URL-as-State, deep-linking, and reload resilience across web dashboards,
-  screeners, and single-page applications. Use when designing, reviewing, or implementing
-  any UI featuring filters, search queries, pagination, sorting, or multi-view tabs.
+description: "Enforce URL-as-state, deep links and reload resilience in dashboards and SPAs. Use when building or reviewing filters, search, paging, sort, tabs."
 ---
 
 # URL-as-State & Reload Resilience Skill

@@ -1,6 +1,6 @@
 ---
 name: agentic-vault
-description: Deterministic management and mutation protocol for the agentic Obsidian knowledge vault using vault-engine, OCC (optimistic concurrency control), schema validation, and 3-agent orchestration. Use whenever reading, ingesting, triaging, mutating, promoting, or organizing notes, ideas, or projects in an autonomous Obsidian vault.
+description: "Manage the agentic Obsidian vault via vault-engine (OCC, schemas, 3 agents). Use to read, ingest, triage, mutate or promote vault notes."
 ---
 
 # Agentic Vault Protocol

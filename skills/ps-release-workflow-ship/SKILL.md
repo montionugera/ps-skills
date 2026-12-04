@@ -1,10 +1,6 @@
 ---
 name: ps-release-workflow-ship
-description: |
-  Use when a claimed feature is implemented and ready to merge into the
-  release. Run from inside the feature worktree. Runs Gate 1 (precheck.sh),
-  merges the feature branch into release/<v>, and marks the catalog shipped.
-  After this skill: claim the next feature, or promote when the release is full.
+description: "Use when a claimed feature is implemented: from its worktree, runs Gate 1 (precheck.sh), merges into release/<v>, marks it shipped. Next: claim another or promote."
 ---
 
 # ps-release-workflow:ship

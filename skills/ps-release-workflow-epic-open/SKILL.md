@@ -1,13 +1,6 @@
 ---
 name: ps-release-workflow-epic-open
-description: |
-  Use BEFORE capturing work that is bigger than one feature in a
-  ps-release-workflow repo — an outcome that will take several features to
-  deliver. Creates E-NNN-<slug> with spec + verification skeletons and commits
-  the epic entry on the release branch via the _release worktree.
-  After this skill: brainstorm the epic spec into a SOLID outcome statement
-  FIRST, then fan it out with ps-release-workflow-epic-fanout. Only the epic-run skill
-  may later chain the slices, and only those a human allowlisted.
+description: "Use BEFORE capturing work bigger than one feature in a ps-release-workflow repo: creates E-NNN, then brainstorm and fan out. Only epic-run chains slices a human allowlisted."
 ---
 
 # ps-release-workflow:epic-open

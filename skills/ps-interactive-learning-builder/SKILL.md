@@ -1,6 +1,6 @@
 ---
 name: ps-interactive-learning-builder
-description: Research, plan, synthesize, build, audit, and verify traceable interactive learning projects. Use for public or internal technical education, financial breakdowns, structured courses, explorable references, and hybrid learning sites that require authoritative evidence, measurable objectives, independent review, and durable verification.
+description: "Research, plan, synthesize, build, audit and verify traceable interactive learning projects: technical guides, courses, financial breakdowns, explorable refs."
 ---
 
 # Interactive Learning Builder

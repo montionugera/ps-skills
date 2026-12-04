@@ -1,12 +1,6 @@
 ---
 name: ps-release-workflow-epic-run
-description: |
-  Use when the user asks to run an epic — "epic run E-NNN", "chain the approved
-  slices", "drive this epic to shipped" — in a ps-release-workflow repo. Takes an
-  explicit --slices allowlist of approved slice ideas through refine, claim,
-  implement, review and ship --no-deploy, one at a time, stops at the first
-  failed gate, and never promotes. Inside AGY, leverages native subagents (invoke_subagent,
-  Model: "flash" R1-R2, Model: "inherit" Argon R3 escalation & review, enable_subagent_tools: true).
+description: "Epic run (\"epic run E-NNN\", \"chain the approved slices\", \"drive this epic to shipped\"): --slices allowlist via refine, claim, ship --no-deploy; stops on gate fail; never promotes."
 argument-hint: "E-NNN --slices I-001,I-002 [--allow-no-precheck]"
 ---
 

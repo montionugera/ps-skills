@@ -28,6 +28,7 @@ unset CDPATH
 #   --close-source              After the new agent is CONFIRMED running, close the
 #                               tab this script was run from ($HERDR_TAB_ID) after a grace period.
 #   --dry-run                   Validate arguments, formulate prompt, and print target plan without launching
+#   --force                     Spawn even when the handoff doc is over the hard cap (10240 B)
 #   --help, -h                  Show usage information
 
 usage() {
@@ -57,6 +58,7 @@ Options:
   --close-source              Close source Herdr tab ($HERDR_TAB_ID) after confirming agent alive
   --yolo / --no-yolo          Enable/disable permission-skipping flag (default: --yolo)
   --dry-run                   Print resolved multiplexer, agent kind, and prompt file without launching
+  --force                     Spawn even when the handoff doc is over the 10240 B hard cap
   --help, -h                  Show this help message
 EOF
 }
@@ -107,6 +109,7 @@ CONFIRM_TIMEOUT="${HERDR_HANDOFF_CONFIRM_TIMEOUT:-90}"
 YOLO=true
 QUOTA_SWITCH="${HERDR_HANDOFF_QUOTA_SWITCH:-true}"
 DRY_RUN=false
+FORCE=false
 CALLER_WORKSPACE="${HERDR_WORKSPACE_ID:-}"
 SOURCE_TAB="${HERDR_TAB_ID:-}"
 ACTUAL_WORKSPACE=""
@@ -253,6 +256,10 @@ while [[ $# -gt 0 ]]; do
       DRY_RUN=true
       shift
       ;;
+    --force)
+      FORCE=true
+      shift
+      ;;
     -*)
       fail_with_reason "invalid_args" "Unknown option: $1"
       ;;
@@ -280,6 +287,17 @@ if [[ ! -f "$HANDOFF_PATH" ]]; then
   fail_with_reason "missing_handoff_file" "Handoff file '$HANDOFF_PATH' does not exist. Write '$HANDOFF_PATH' with the Write tool first."
 fi
 [[ "$HANDOFF_PATH" == /* ]] || HANDOFF_PATH="$PWD/$HANDOFF_PATH"
+# Measured before the claim section is injected, so the cap is on what the author wrote.
+DOC_BYTES=$(wc -c < "$HANDOFF_PATH" | tr -d ' ')
+DOC_MAX_BYTES="${HERDR_HANDOFF_MAX_BYTES:-10240}"
+[[ "$DOC_MAX_BYTES" =~ ^[0-9]{1,9}$ ]] && DOC_MAX_BYTES=$((10#$DOC_MAX_BYTES)) || DOC_MAX_BYTES=10240
+if (( DOC_BYTES > DOC_MAX_BYTES )); then
+  if [[ "$DRY_RUN" == "true" ]]; then
+    echo "⚠️  Handoff doc is ${DOC_BYTES} bytes, over the ${DOC_MAX_BYTES} B hard cap: a real run will refuse it unless --force." >&2
+  elif [[ "$FORCE" != "true" ]]; then
+    fail_with_reason "handoff_too_large" "Handoff doc is ${DOC_BYTES} bytes (hard cap ${DOC_MAX_BYTES} B; target <= 6144 B)" "Trim the doc to <= 6 KB or re-run with --force only if unavoidable."
+  fi
+fi
 CLAIM_DIR="$HANDOFF_PATH.claim"
 SCRIPT_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -1422,7 +1440,6 @@ fi
 if [[ "$DRY_RUN" != "true" ]]; then
   grep -q '^## 1' "$HANDOFF_PATH" || echo "⚠️  Handoff doc has no '## 1' (Main Context) section." >&2
   grep -q '^## 4' "$HANDOFF_PATH" || echo "⚠️  Handoff doc has no '## 4' (Immediate Next Action) section." >&2
-  DOC_BYTES=$(wc -c < "$HANDOFF_PATH" | tr -d ' ')
   if (( DOC_BYTES > 6144 )); then
     echo "⚠️  Handoff doc is $DOC_BYTES bytes (target <= 4096-6144); the new session pays for all of it in turn 0." >&2
   fi
@@ -1438,7 +1455,8 @@ fi
 # Session core note (2026-11-19): one durable file per work stream holding the owner's goal,
 # standing decisions and checklist. A handoff doc is rewritten every hop and loses them; this
 # file is not, so it is pasted whole into every child prompt. The doc names it on a
-# `**Core note:** <path>` line. Capped so a runaway note cannot blow the turn-0 budget.
+# `**Core note:** <path>` line. compact_core_note.py keeps it within 2500 B (Goal top, newest Key
+# and open Checklist lines) so a runaway note cannot blow the turn-0 budget.
 CORE_NOTE_PATH="$(sed -n 's/^\*\*Core note:\*\*[[:space:]]*`\{0,1\}\([^`]*[^`[:space:]]\)`\{0,1\}[[:space:]]*$/\1/p' <<<"$HANDOFF_CONTENT" | head -1)"
 CORE_NOTE_PATH="${CORE_NOTE_PATH/#\~/$HOME}"
 CORE_NOTE_BLOCK=""
@@ -1447,7 +1465,7 @@ if [[ -n "$CORE_NOTE_PATH" && -s "$CORE_NOTE_PATH" ]]; then
 
 --- BEGIN SESSION CORE NOTE ($CORE_NOTE_PATH) ---
 The owner's goal, standing decisions and checklist for this work stream. Follow it. When the owner adds or changes one, edit THIS file (never a copy) and keep the same path in your own handoff.
-$(head -c 6144 "$CORE_NOTE_PATH")
+$(python3 "$SCRIPT_DIR/compact_core_note.py" "$CORE_NOTE_PATH" || LC_ALL=C.UTF-8 iconv -c -f UTF-8 -t UTF-8 < <(head -c 2500 "$CORE_NOTE_PATH") 2>/dev/null || true)
 --- END SESSION CORE NOTE ---"
 else
   echo "⚠️  Handoff doc has no '**Core note:** <path>' line pointing at a non-empty file — the owner's goal, decisions and checklist will not travel with this handoff (see SKILL.md rule 7)." >&2

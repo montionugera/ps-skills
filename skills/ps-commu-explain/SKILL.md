@@ -1,6 +1,6 @@
 ---
 name: ps-commu-explain
-description: Use when the user asks to explain, visualize, walk through, or teach a concept, codebase area, architecture, or design — "explain X", "explainer for X", "diagram this", "walk me through X", "how does X work", "show me how X works", "make this easier to understand" — and a rich visual artifact (diagrams, animation, interactivity) beats chat text. Also for /ps-commu-explain. Not for a 2-sentence answer, and not for a durable document meant to be read and edited over time — that's render-spec.
+description: "Explain or visualize a concept or codebase (\"explain X\", \"diagram this\", \"how does X work\", /ps-commu-explain) as a visual page. Not for short answers or docs (render-spec)."
 ---
 
 # ps-commu-explain

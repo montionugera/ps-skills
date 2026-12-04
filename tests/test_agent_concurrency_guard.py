@@ -20,9 +20,10 @@ def run(tool, n_t3=0, n_py=0, n_shell=0, used=1000.0, free=5, **env):
     return json.loads(r.stdout)["hookSpecificOutput"] if r.stdout.strip() else None
 class GuardTest(unittest.TestCase):
     def test_interactive_shell_sessions_do_not_count(self):
-        o = run("Agent", n_shell=11); self.assertNotIn("permissionDecision", o); self.assertIn("0/8 workers", o["additionalContext"])
+        o = run("Agent", n_shell=11); self.assertNotIn("permissionDecision", o); self.assertIn("0/12 workers", o["additionalContext"])
     def test_worker_cap_counts_python_and_t3_children(self):
-        o = run("Agent", n_t3=3, n_py=5); self.assertEqual(o["permissionDecision"], "deny"); self.assertIn("8 worker agents", o["permissionDecisionReason"])
+        o = run("Agent", n_t3=3, n_py=9); self.assertEqual(o["permissionDecision"], "deny"); self.assertIn("12 worker agents", o["permissionDecisionReason"])
+        self.assertNotIn("permissionDecision", run("Agent", n_t3=3, n_py=8))
     def test_t3_cap_only_for_t3_launches(self):
         self.assertEqual(run("delegate_task", n_t3=4)["permissionDecision"], "deny")
         self.assertNotIn("permissionDecision", run("Agent", n_t3=4))
@@ -32,6 +33,15 @@ class GuardTest(unittest.TestCase):
         self.assertNotIn("permissionDecision", run("Agent", used=9100.0, free=60))
     def test_swap_warning_in_context(self):
         o = run("Agent", used=7500.0); self.assertNotIn("permissionDecision", o); self.assertIn("Swap is 0.73 full", o["additionalContext"])
+    def test_high_swap_ratio_with_healthy_memory_does_not_serialize(self):
+        o = run("Agent", used=8900.0, free=40); self.assertNotIn("permissionDecision", o)
+        self.assertNotIn("one agent", o["additionalContext"]); self.assertIn("40% memory free", o["additionalContext"])
+    def test_high_swap_ratio_with_low_memory_warns(self):
+        o = run("Agent", used=8000.0, free=20); self.assertNotIn("permissionDecision", o); self.assertIn("one agent", o["additionalContext"])
+    def test_16gb_swapped_warns_even_with_free_memory(self):
+        e = dict(os.environ, AGENT_GUARD_PS_CMD=ps(), AGENT_GUARD_SWAP_CMD=swap(16384.0, total=40960.0), AGENT_GUARD_MEMFREE_CMD=memfree(60))
+        o = json.loads(subprocess.run(["bash", str(HOOK)], input='{"tool_name": "Agent"}', capture_output=True, text=True, env=e).stdout)["hookSpecificOutput"]
+        self.assertIn("one agent", o["additionalContext"])
     def test_other_tools_silent(self):
         self.assertIsNone(run("Bash", n_t3=9, used=9999.0))
 

@@ -1,8 +1,6 @@
 ---
 name: multimodal-voice-companion
-description: |
-  Universal protocol standards, audio contracts, and telemetry invariants for real-time live voice and multimodal vision companion clients.
-  Use when: implementing, reviewing, or debugging real-time voice streaming clients (WebSocket /ws/live, Gemini Live, Web, macOS HUD, Android, Rokid glasses, iOS), including audio sampling formats, generation-tagged barge-in flush contracts, dual-ended RMS dBFS telemetry, bounded queue backpressure, and safe reconnect state machines.
+description: "Protocols and telemetry for real-time voice/vision companion clients (/ws/live, Gemini Live, Web, Mac, Android, Rokid, iOS): barge-in, reconnect."
 ---
 
 # Real-Time Multimodal Voice Companion Protocol & Audio Standards
