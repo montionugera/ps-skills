@@ -5,3 +5,4 @@
 - psrw gc S5 matches an allowlist name at ANY path depth, so `.idea/shelf/*` (JetBrains shelved changes) or files under a nested `builds/` dir are destroyed on removal; consider root-only `builds` and excluding `.idea/shelf` (2026-12-03).
 - psrw gc lock serializes gc vs ship teardown only: `psrw claim` and reconcile's duplicate-worktree removal don't take gc_lock_key, and a process entering after the lsof check still races `git worktree remove --force` (2026-12-03).
 - has_running_process_in is fail-closed on a nonzero lsof exit; unverified on Linux non-root, where other users' cwds show as `/proc/N/cwd (readlink: Permission denied)` and are invisible (2026-12-03).
+- Argon still named as a default in `bin/jev-gate:137-138`, `bin/sdd-drive:273`, `install.sh:389`; dispatch maps most to Neon, but check what install.sh writes (2026-12-04).

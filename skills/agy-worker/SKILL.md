@@ -63,7 +63,7 @@ When orchestrating from Claude Code, OpenCode, or headless CI:
 4. **Escalation Flag (`--escalate`)**:
    - Pass `--escalate` to route an implementation task to the frontier AGY model (`AGY_THINK_MODEL`, default `gemini-4-neon-high`): for a complex task, or for the second fix round on a still-open Critical or Important finding.
 5. **Frontier Thinking Mode (`dispatch-thinker` / `--capability deep-design-v1`)**:
-   - Routes to **Claude Opus 5.5** or **Gemini 4 Argon** (`gemini-4-argon`). Fails closed (exit code `12`) if neither frontier model is available or an ineligible model is requested.
+   - Routes to **Claude Opus 5.5** or **Gemini 4 Neon** (`gemini-4-neon-high`). Fails closed (exit code `12`) if neither frontier model is available or an ineligible model is requested.
 6. **Prompt Contract & Scoped Verification**: Wraps prompts with non-negotiable standing rules (TDD cycle, new commits only / never amend, preserving protected configs like `.release.json`, running targeted tests for touched modules, and visual integrity forbidding invented CSS classes).
 7. **Isolated Execution (`--isolated`) & Salvage**: Cuts a temporary git worktree off `HEAD`, executes within it, and merges changes back on success. If a worker fails or times out, any partial work is automatically preserved to `/tmp/worker-salvage-<timestamp>.patch` before cleanup.
 8. **Enforces Thin Orchestration**: Returns a standardized **≤ 15-line report** (status, modified files, diff summary, and execution output) so orchestrator context windows remain clean and free from archaeological bloat.
@@ -111,11 +111,11 @@ dispatch-worker --agent agy --escalate --task "Fix complex concurrency race in s
   --cwd "$WORKTREE_DIR" --verify-cmd "<cmd>"
 
 # --- Heavy Thinking & Architecture Mode (Capability deep-design-v1) ---
-# Offload deep reasoning, RFC generation, or code reviews: Claude Opus 5.5 or Gemini 4 Argon (`gemini-4-argon`).
+# Offload deep reasoning, RFC generation, or code reviews: Claude Opus 5.5 or Gemini 4 Neon (`gemini-4-neon-high`).
 # There is no fallback thinker: a failed run is reported as a failure.
 # Defaults reasoning effort to 'medium' (--effort overrides, or THINK_EFFORT / AGY_THINK_EFFORT env vars).
 # Fails closed (exit code 12) if neither frontier model is available or an ineligible model is specified.
-dispatch-thinker --agent agy --model gemini-4-argon --task "Synthesize multi-wave portal architecture" \
+dispatch-thinker --agent agy --model gemini-4-neon-high --task "Synthesize multi-wave portal architecture" \
   --context docs/specs/hub.md \
   --output-file /tmp/portal-synthesis.md
 
@@ -290,7 +290,7 @@ Inside AGY, never shell out to `dispatch-worker`. Use native tools with fit-to-t
    )
    ```
 4. **Step 3 Adversarial Review Gate**:
-   Always run reviews on the Frontier Tier (`Model: "inherit"` / `gemini-4-argon`):
+   Always run reviews on the Frontier Tier (`Model: "inherit"` / `gemini-4-neon`):
    ```json
    define_subagent(
      name: "code-reviewer",
