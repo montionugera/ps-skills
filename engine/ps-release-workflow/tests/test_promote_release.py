@@ -1272,3 +1272,34 @@ def test_promote_babysit_retries_merge_once_after_base_branch_modified(
                              babysit=True, gh_runner=gh)
     assert result["merged"] is True
     assert gh.calls == ["create", "checks", "merge", "checks", "merge", "cleanup"]
+
+
+def test_promote_babysit_keep_merges_without_cleanup(tmp_repo_with_release: Path, fixed_owner: str, monkeypatch):
+    _setup_and_ship_feature(tmp_repo_with_release, fixed_owner)
+    gh = FakeGh()
+    _record_cleanup(monkeypatch, gh, delegate=True)
+    result = promote_release(tmp_repo_with_release, run_gate2=False, run_deploy=False,
+                             babysit=True, keep=True, gh_runner=gh)
+    assert result["merged"] is True
+    assert result["cleaned_up"] is False
+    assert "cleanup" not in gh.calls
+    assert (tmp_repo_with_release / ".claude" / "worktrees" / "_release").exists()
+
+
+def test_cleanup_backs_up_uncommitted_release_files(tmp_repo_with_release: Path, fixed_owner: str,
+                                                    monkeypatch, tmp_path_factory):
+    backup_root = tmp_path_factory.mktemp("wip")
+    monkeypatch.setenv("PSRW_WIP_BACKUP_DIR", str(backup_root))
+    _setup_and_ship_feature(tmp_repo_with_release, fixed_owner)
+    rel_wt = tmp_repo_with_release / ".claude" / "worktrees" / "_release"
+    (rel_wt / ".claude" / "idea_backlog" / "I-999-wip").mkdir(parents=True)
+    (rel_wt / ".claude" / "idea_backlog" / "I-999-wip" / "spec.md").write_text("someone's draft\n")
+    (rel_wt / ".release.json").write_text((rel_wt / ".release.json").read_text() + "\n")
+    gh = FakeGh()
+    result = promote_release(tmp_repo_with_release, run_gate2=False, run_deploy=False,
+                             babysit=True, gh_runner=gh)
+    assert result["cleaned_up"] is True
+    assert not rel_wt.exists()
+    backups = list(backup_root.rglob("spec.md"))
+    assert len(backups) == 1 and backups[0].read_text() == "someone's draft\n"
+    assert backups[0].relative_to(backup_root).parts[0] == tmp_repo_with_release.name
