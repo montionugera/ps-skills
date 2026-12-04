@@ -254,6 +254,8 @@ def test_seed_survives_a_failing_wt(tmp_repo: Path, tmp_path: Path, monkeypatch)
 def test_seed_warns_instead_of_failing_when_a_secret_cannot_be_removed(
     tmp_repo: Path, tmp_path: Path, monkeypatch, capsys
 ):
+    if os.geteuid() == 0:
+        pytest.skip("root ignores read-only directory modes")
     _repo_with_secrets(tmp_repo)
     (tmp_repo / "sub" / "ro").mkdir()
     (tmp_repo / "sub" / "ro" / "app.key").write_text("k\n")
