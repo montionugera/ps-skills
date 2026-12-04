@@ -92,7 +92,7 @@ Use `--base <base-sha>` in isolated-branch mode (checks tracked diffs plus untra
 
 ### Step 5: Independent Falsifier VETO Loop
 - **Input lock:** Pass the falsifier **ONLY** `{full parent acceptance criteria, git diff / rendered artifacts, gate_cmd}`. **NEVER** pass builder self-reports, narrowed sub-slice diffs, or "approved/exempted" priming notes.
-- **Model independence:** The falsifier MUST run on a frontier or distinct model tier from the builder. Pair with `aios-review-chain` for code changes and `vision_qa` / `codex_qa` for visual, 3D, or UI work.
+- **Model independence:** The falsifier MUST run on a frontier model distinct from the builder's (on Claude, a `fable` falsifier over an `opus` builder counts as distinct). Pair with `aios-review-chain` for code changes and `vision_qa` / `codex_qa` for visual, 3D, or UI work.
 - **Persistent 3-Strike Circuit Breaker:**
   - Record each defect fingerprint in `.claude/state/wave-ledger.json` (`wave_n`, `defect_fingerprints`, `strike_count`, `regressions`).
   - Run `validate_org.py check-ledger .claude/state/wave-ledger.json`.
@@ -117,7 +117,7 @@ Build each lane's inline brief directly from `.claude/team-org.json` (do not rel
 
 | Harness | Dispatch Mechanism | `pro` | `standard` | `flash` |
 |---|---|---|---|---|
-| **Claude Code** (primary) | `Agent` with inline brief from lane JSON (do not expect native `subagent_type:<lane-id>`) | `opus` (`claude-opus-5-5`), or `fable` (`claude-fable-5-2`, `medium+`) for planner / spec / falsifier | `sonnet` (`claude-sonnet-5-5`) | `haiku` |
+| **Claude Code** (primary) | `Agent` with inline brief from lane JSON (do not expect native `subagent_type:<lane-id>`) | `opus` (`claude-opus-5-5`) for build lanes, incl. 3D/visual; `fable` (`claude-fable-5-2`, `medium+`) for planner / spec / falsifier roles | `sonnet` (`claude-sonnet-5-5`) | `haiku` |
 | **AGY (Gemini)** (overflow only) | `invoke_subagent` with inline brief from lane JSON (**NEVER** `/teamwork`) | `Model: "pro"` (`gemini-4-neon`) | `Model: "pro"` or `Model: "flash"` (fit-to-task) | `Model: "flash"` |
 | **Codex** | Fresh subagent / worker with inline brief from lane JSON | `gpt-6.1-terra` (high) / frontier review | `gpt-6.1-terra` (medium) | fast tier |
 
