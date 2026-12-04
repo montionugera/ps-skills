@@ -47,6 +47,9 @@ _TEST_AGY_TOKEN = Path(_EVENTS_TMP.name) / "antigravity-oauth-token"
 _TEST_AGY_TOKEN.write_text("{}", encoding="utf-8")
 os.environ["AGY_TOKEN_FILE"] = str(_TEST_AGY_TOKEN)
 os.environ["AGY_AUTH_MARKER"] = str(Path(_EVENTS_TMP.name) / "agy-auth-failed")
+# Tests pin the shipped AGY frontier default; a user override would change what the aliases resolve to.
+os.environ.pop("AGY_THINK_MODEL", None)
+os.environ.pop("AGY_CARBON_MODEL", None)
 
 import importlib.machinery
 import importlib.util
@@ -1566,7 +1569,7 @@ class TestThinkerRouting(unittest.TestCase):
     def _run(self, *extra, env_extra=None, capability=True):
         env = {k: v for k, v in os.environ.items()
                if k not in ("DISPATCH_THINKER_SKIP_CLAUDE", "CLAUDE_THINK_MODEL", "CODEX_THINK_MODEL",
-                            "AGY_THINK_MODEL", "AGY_CARBON_MODEL", "THINK_EFFORT", "CLAUDE_THINK_EFFORT", "CODEX_THINK_EFFORT", "DISPATCH_EFFORT")}
+                            "THINK_EFFORT", "CLAUDE_THINK_EFFORT", "CODEX_THINK_EFFORT", "DISPATCH_EFFORT")}
         env["PATH"] = f"{self.fake_bin}:/usr/bin:/bin"
         env.update(env_extra or {})
         return subprocess.run(
