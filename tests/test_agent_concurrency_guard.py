@@ -37,11 +37,19 @@ class GuardTest(unittest.TestCase):
         o = run("Agent", used=8900.0, free=40); self.assertNotIn("permissionDecision", o)
         self.assertNotIn("one agent", o["additionalContext"]); self.assertIn("40% memory free", o["additionalContext"])
     def test_high_swap_ratio_with_low_memory_warns(self):
-        o = run("Agent", used=8000.0, free=20); self.assertNotIn("permissionDecision", o); self.assertIn("one agent", o["additionalContext"])
-    def test_16gb_swapped_warns_even_with_free_memory(self):
-        e = dict(os.environ, AGENT_GUARD_PS_CMD=ps(), AGENT_GUARD_SWAP_CMD=swap(16384.0, total=40960.0), AGENT_GUARD_MEMFREE_CMD=memfree(60))
+        o = run("Agent", used=8000.0, free=14); self.assertNotIn("permissionDecision", o); self.assertIn("one agent", o["additionalContext"])
+        o15 = run("Agent", used=8000.0, free=15); self.assertNotIn("permissionDecision", o15); self.assertNotIn("one agent", o15["additionalContext"])
+        o20 = run("Agent", used=8000.0, free=20); self.assertNotIn("permissionDecision", o20); self.assertNotIn("one agent", o20["additionalContext"])
+    def test_16gb_swapped_does_not_warn_when_free_memory_is_at_least_15pct(self):
+        e = dict(os.environ, AGENT_GUARD_PS_CMD=ps(), AGENT_GUARD_SWAP_CMD=swap(16384.0, total=40960.0), AGENT_GUARD_MEMFREE_CMD=memfree(15))
         o = json.loads(subprocess.run(["bash", str(HOOK)], input='{"tool_name": "Agent"}', capture_output=True, text=True, env=e).stdout)["hookSpecificOutput"]
-        self.assertIn("one agent", o["additionalContext"])
+        self.assertNotIn("one agent", o["additionalContext"])
+    def test_swap_gb_units_parsed_for_ratio_and_mb(self):
+        gb_swap = shim("total = 20.00G  used = 16.00G  free = 4.00G  (encrypted)")
+        e = dict(os.environ, AGENT_GUARD_PS_CMD=ps(), AGENT_GUARD_SWAP_CMD=gb_swap, AGENT_GUARD_MEMFREE_CMD=memfree(14))
+        o = json.loads(subprocess.run(["bash", str(HOOK)], input='{"tool_name": "Agent"}', capture_output=True, text=True, env=e).stdout)["hookSpecificOutput"]
+        self.assertIn("Swap is 0.80 full", o["additionalContext"])
+        self.assertIn("16384 MB swapped", o["additionalContext"])
     def test_other_tools_silent(self):
         self.assertIsNone(run("Bash", n_t3=9, used=9999.0))
 

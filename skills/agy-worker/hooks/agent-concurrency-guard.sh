@@ -7,10 +7,10 @@
 # runs in this session (Rule 7: R2 gets ONE consolidated reviewer). Off switch: AGENT_R2_REVIEW_GUARD=off.
 # A "worker" is a claude CLI whose parent is not an interactive shell/terminal (so your own tabs don't count).
 # Env: AGENT_MAX_WORKERS (default 12), T3_MAX_THREADS (default 4), AGENT_SWAP_DENY (default 0.85 of swap total),
-#      AGENT_SWAP_WARN (default 0.70; warns only with free memory under AGENT_MEM_WARN_MIN, default 25,
-#      or >= 16384 MB swapped), AGENT_CONCURRENCY_GUARD=off to disable,
+#      AGENT_SWAP_WARN (default 0.70; warns only when free memory is under AGENT_MEM_WARN_MIN, default 15),
+#      AGENT_CONCURRENCY_GUARD=off to disable,
 #      AGENT_GUARD_PS_CMD / AGENT_GUARD_SWAP_CMD (tests: fake ps / fake sysctl).
-#      AGENT_MEM_FREE_MIN (default 20): swap alone never denies; macOS keeps swap allocated after pressure ends,
+#      AGENT_MEM_FREE_MIN (default 12): swap alone never denies; macOS keeps swap allocated after pressure ends,
 #      so deny only when free memory % (memory_pressure) is also below this. AGENT_GUARD_MEMFREE_CMD fakes it in tests.
 set -u
 [ "${AGENT_CONCURRENCY_GUARD:-on}" = "off" ] && exit 0
@@ -28,9 +28,12 @@ read -r WORKERS T3COUNT <<<"$($PS_CMD 2>/dev/null | awk '
       if (p ~ /T3 Code/) { t++; w++ }
       else if (p !~ /(^|\/|-)(zsh|bash|sh|fish|login|tmux|screen|Terminal|iTerm|ghostty|kitty|herdr|WarpTerminal)( |$|-)/) w++ }
     print w+0, t+0 }')"
-# swap: "total = 10240.00M  used = 9108.94M ..." (sysctl vm.swapusage); ratio used/total
-SWAPR="$($SWAP_CMD 2>/dev/null | awk '{ for(i=1;i<=NF;i++){ if($i=="total"){t=$(i+2)} if($i=="used"){u=$(i+2)} } gsub(/M/,"",t); gsub(/M/,"",u); if(t+0>0) printf "%.2f", u/t; else print "0" }')"
-SWAPUSED="$($SWAP_CMD 2>/dev/null | awk '{ for(i=1;i<=NF;i++) if($i=="used"){u=$(i+2)} gsub(/M/,"",u); printf "%d", u+0 }')"
+# swap: "total = 10240.00M  used = 9108.94M ..." (or G units) (sysctl vm.swapusage); ratio used/total and MB used
+read -r SWAPR SWAPUSED <<<"$($SWAP_CMD 2>/dev/null | awk '
+  function to_mb(v,   n) { n=v; gsub(/[MGK]$/,"",n); if(v~/G$/) return n*1024; if(v~/K$/) return n/1024; return n+0 }
+  { for(i=1;i<=NF;i++){ if($i=="total"){t=to_mb($(i+2))} if($i=="used"){u=to_mb($(i+2))} }
+    r=(t>0)?u/t:0; printf "%.2f %d\n", r, u+0 }')"
+: "${SWAPR:=0}" "${SWAPUSED:=0}"
 deny(){ printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"%s"}}\n' "$1"; exit 0; }
 # Rule 8: Opus thinkers run at effort medium unless the user named another effort in this task.
 case "$TOOL" in delegate_task|mcp__t3-code__delegate_task)
@@ -39,7 +42,7 @@ case "$TOOL" in delegate_task|mcp__t3-code__delegate_task)
     deny "Rule 8: Opus 5.5 runs at effort medium (got ${OPUS_EFFORT}). Re-send with effort medium, or set AGENT_OPUS_EFFORT_GUARD=off if the user asked for ${OPUS_EFFORT}."
   fi ;;
 esac
-MEMFREE_CMD="${AGENT_GUARD_MEMFREE_CMD:-memory_pressure}"; MEMMIN="${AGENT_MEM_FREE_MIN:-20}"
+MEMFREE_CMD="${AGENT_GUARD_MEMFREE_CMD:-memory_pressure}"; MEMMIN="${AGENT_MEM_FREE_MIN:-12}"
 MEMFREE="$($MEMFREE_CMD 2>/dev/null | awk -F: '/free percentage/{gsub(/[ %]/,"",$2); print $2}')"; [ -n "$MEMFREE" ] || MEMFREE=0
 awk -v r="$SWAPR" -v d="$DENY" -v f="$MEMFREE" -v m="$MEMMIN" 'BEGIN{exit !(r+0>=d+0 && f+0<m+0)}' && deny "Agent budget: swap is ${SWAPR} full (deny at ${DENY}) and only ${MEMFREE}% memory free (min ${MEMMIN}). The machine is already paging; another agent will freeze it. Wait for running work to finish or close idle sessions before dispatching. Override: AGENT_SWAP_DENY."
 [ "$WORKERS" -ge "$MAXW" ] && deny "Agent budget: ${WORKERS} worker agents already run machine-wide (limit ${MAXW}, AGENT_MAX_WORKERS). Wait for one to finish with a single blocking wait, then dispatch."
@@ -89,7 +92,7 @@ with open(p + ".lock", "a") as lk:
   return 0
 }
 review_cap
-# Same calibration as gate_lock.py: a high swap ratio with healthy free memory is macOS keeping old swap, not pressure.
-MEMWARN="${AGENT_MEM_WARN_MIN:-25}"
-NOTE=""; awk -v r="$SWAPR" -v w="$WARN" -v f="$MEMFREE" -v m="$MEMWARN" -v u="${SWAPUSED:-0}" 'BEGIN{exit !((r+0>=w+0 && f+0<m+0) || u+0>=16384)}' && NOTE=" Swap is ${SWAPR} full with ${MEMFREE}% memory free (${SWAPUSED} MB swapped): keep this to one agent and no screenshots."
+# Owner rule (2026-12-04): warn only when free RAM is strictly below 15% (default AGENT_MEM_WARN_MIN=15).
+MEMWARN="${AGENT_MEM_WARN_MIN:-15}"
+NOTE=""; awk -v f="$MEMFREE" -v m="$MEMWARN" 'BEGIN{exit !(f+0<m+0)}' && NOTE=" Swap is ${SWAPR} full with ${MEMFREE}% memory free (${SWAPUSED} MB swapped): keep this to one agent and no screenshots."
 printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","additionalContext":"Agent budget: %s/%s workers machine-wide, %s/%s T3 threads, swap %s full, %s%% memory free.%s Brief must carry the subagent budget."}}\n' "$WORKERS" "$MAXW" "$T3COUNT" "$MAXT3" "$SWAPR" "$MEMFREE" "$NOTE"
