@@ -1,9 +1,11 @@
+import json
 import math
 import os
 import shutil
 import subprocess
 import sys
 from collections.abc import Iterable
+from fnmatch import fnmatchcase
 from pathlib import Path
 
 DEFAULT_FETCH_TIMEOUT = 30.0
@@ -82,14 +84,17 @@ def commit_all(cwd: Path, message: str) -> None:
     _run(cwd, "commit", "--no-verify", "-m", message)
 
 
-_WT_DEFAULT_EXCLUDES = (
-    'step.copy-ignored.exclude=['
-    '".DS_Store",".venv/","venv/","__pycache__/",".pytest_cache/",'
-    '".mypy_cache/",".ruff_cache/",".pnpm-store/","playwright-report/",'
-    '"test-results/","tmp/","*.log","scheduled_tasks.lock",'
-    '".claude/",".claude/state/",".claude/worktrees/"'
-    ']'
+_SECRET_AND_BUILD_EXCLUDES = (
+    "secrets/", "*.prod", ".env*.prod", "*.key", "*.pem", "*secret*.json", ".build/",
 )
+
+_WT_DEFAULT_EXCLUDES = "step.copy-ignored.exclude=" + json.dumps([
+    ".DS_Store", ".venv/", "venv/", "__pycache__/", ".pytest_cache/",
+    ".mypy_cache/", ".ruff_cache/", ".pnpm-store/", "playwright-report/",
+    "test-results/", "tmp/", "*.log", "scheduled_tasks.lock",
+    ".claude/", ".claude/state/", ".claude/worktrees/",
+    *_SECRET_AND_BUILD_EXCLUDES,
+])
 
 _WARM_CACHE_MARKERS = (
     "node_modules",
@@ -133,6 +138,61 @@ def commit_paths(cwd: Path, message: str, paths: Iterable[str], verify: bool = F
     return True
 
 
+def _is_secret_or_build(name: str) -> bool:
+    # Lower-cased: git ignores case on macOS (core.ignorecase), so `Secrets/` or `cert.PEM` would slip past.
+    name = name.lower()
+    return any(name == p[:-1] if p.endswith("/") else fnmatchcase(name, p) for p in _SECRET_AND_BUILD_EXCLUDES)
+
+
+def _warn_strip(path: object, err: object) -> None:
+    print(f"WARNING: could not strip {path} from the new worktree: {err}", file=sys.stderr)
+
+
+def _remove(path: Path) -> None:
+    try:
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path, ignore_errors=True)
+            if path.exists():
+                _warn_strip(path, "some files could not be removed")
+        else:
+            path.unlink(missing_ok=True)
+    except OSError as e:
+        _warn_strip(path, e)
+
+
+def _strip_copied_secrets(target_dir: Path) -> None:
+    """Remove secrets and `.build/` that `wt step copy-ignored` let through.
+
+    wt's excludes only match the entries git lists, so a collapsed ignored parent (`packages/`) is copied whole,
+    `packages/swift/.build/` included. A fresh worktree's untracked entries are exactly what wt copied, and
+    `ls-files --others` never lists a tracked file, so nothing tracked can be removed here. Warm caches are left
+    alone: their third-party files (cert bundles, test keys) are not ours to strip.
+    """
+    cp = subprocess.run(["git", "ls-files", "-z", "--others", "--directory"], cwd=target_dir, capture_output=True)
+    if cp.returncode != 0:
+        _warn_strip(target_dir, os.fsdecode(cp.stderr).strip() or f"git ls-files exited {cp.returncode}")
+        return
+    for entry in filter(None, os.fsdecode(cp.stdout).split("\0")):
+        parts = Path(entry.rstrip("/")).parts
+        if any(part in _WARM_CACHE_MARKERS for part in parts):
+            continue
+        path = target_dir.joinpath(*parts)
+        if any(_is_secret_or_build(part) for part in parts):
+            _remove(path)
+            continue
+        if not path.is_dir() or path.is_symlink():
+            continue
+        for root, dirs, files in os.walk(path, onerror=lambda e: _warn_strip(e.filename, e)):
+            for d in list(dirs):
+                if _is_secret_or_build(d):
+                    _remove(Path(root) / d)
+                if d in _WARM_CACHE_MARKERS or d == ".git" or _is_secret_or_build(d):
+                    dirs.remove(d)
+            for f in files:
+                if _is_secret_or_build(f):
+                    _remove(Path(root) / f)
+
+
 def _seed_graft_if_present(parent_dir: Path, target_dir: Path) -> None:
     """Seed gitignored caches (node_modules, target, graft, etc.) via APFS reflink (`wt step copy-ignored`),
     falling back to `graft build` when `graft/` was not already copied."""
@@ -161,6 +221,7 @@ def _seed_graft_if_present(parent_dir: Path, target_dir: Path) -> None:
         # copied host-local claim ledger so linked worktrees never inherit main's claims.json.
         if not had_claude_state and (target_dir / ".claude" / "state").exists():
             shutil.rmtree(target_dir / ".claude" / "state", ignore_errors=True)
+        _strip_copied_secrets(target_dir)
 
     if (parent_dir / "graft").is_dir() and not (target_dir / "graft").is_dir() and shutil.which("graft"):
         try:
