@@ -654,10 +654,11 @@
     "from_idea": "I-068",
     "created_at": "2026-12-04T12:24:42.243609+00:00",
     "claimed_by": "claude-a6c35399",
-    "status": "shipped",
+    "status": "promoted",
     "release_version": "1.24",
     "claimed_at": "2026-12-04T12:24:44.861013+00:00",
     "shipped_at": "2026-12-04T12:49:07.004542+00:00",
-    "shipped_sha": "e7352c96134623f1c2e418082f2aa0b9e9e298b8"
+    "shipped_sha": "e7352c96134623f1c2e418082f2aa0b9e9e298b8",
+    "promoted_at": "2026-12-04T13:08:37.493816+00:00"
   }
 ]
