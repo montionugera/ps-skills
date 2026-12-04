@@ -130,7 +130,7 @@ export AI_AGENT_AUTO_DISPATCH_SKILL_DISPATCH_ROUTING_PREFERENCE="cursor:gemini-3
 
 ### Thinking tasks (`dispatch-thinker`)
 
-`dispatch-thinker` (= `dispatch-worker --capability deep-design-v1`; `--think` uses the same routing) sends deep-reasoning work to **Frontier Tier models: Claude Opus 5.5 or Gemini 4 Argon (`gemini-4-argon`)**. Reasoning effort defaults to **`medium`** (`--effort` on CLI overrides). Claude runs least-privilege (read tools + Write/Edit only; no Bash or web). `dispatch-thinker` exits `12` (fail closed) when neither frontier thinker is available or an unsupported model is requested. `--agent claude` or `--agent agy` pins the provider.
+`dispatch-thinker` (= `dispatch-worker --capability deep-design-v1`; `--think` uses the same routing) sends deep-reasoning work to **Frontier Tier models: Claude Opus 5.5 or Gemini 4 Neon (`gemini-4-neon-high`)**. Reasoning effort defaults to **`medium`** (`--effort` on CLI overrides). Claude runs least-privilege (read tools + Write/Edit only; no Bash or web). `dispatch-thinker` exits `12` (fail closed) when neither frontier thinker is available or an unsupported model is requested. `--agent claude` or `--agent agy` pins the provider.
 
 | Env var | Default | Purpose |
 | :--- | :--- | :--- |

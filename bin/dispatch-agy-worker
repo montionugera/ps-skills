@@ -8,7 +8,7 @@ Agents listed in DISABLED_AGENTS are never routed to, in any mode: naming one wi
 refused, and a --priority chain entry naming one is dropped with a one-line notice.
 
 Thinking mode (--think / --capability deep-design-v1, the `dispatch-thinker` shim) routes to
-Frontier thinkers: Claude Opus 5.5 (`claude -p`) or Gemini 4 Argon (`agy`). deep-design-v1 fails closed
+Frontier thinkers: Claude Opus 5.5 (`claude -p`) or Gemini 4 Neon (`agy`). deep-design-v1 fails closed
 with exit 12 when unavailable.
 
 Exit Codes:
@@ -16,7 +16,7 @@ Exit Codes:
   1: Task execution failed (or error in execution)
   10: Insufficient quota (signals orchestrator to fall back to internal Claude subagent)
   2: Invalid arguments / missing required task prompt / a disabled agent was named
-  12: deep-design-v1 thinker unavailable (Claude Opus 5.5 / Gemini 4 Argon) or forbidden model
+  12: deep-design-v1 thinker unavailable (Claude Opus 5.5 / Gemini 4 Neon) or forbidden model
   13: Worker exited 0 but the verify command failed (twice); nothing was merged
   14: DISK_LOW: filesystem free space < 40 GB (run ~/bin/dsk-clean; override with DISPATCH_IGNORE_DISK=1)
 
@@ -135,7 +135,7 @@ CLAUDE_TO_AGY_MODEL_MAP = {
 
 
 def map_claude_to_agy_model(claude_model=None):
-    """Maps Claude model names to their Antigravity (agy) fallback equivalents (opus -> gemini-4-argon-medium, sonnet -> gemini-3.8-flash-high)."""
+    """Maps Claude model names to their Antigravity (agy) fallback equivalents (opus -> gemini-4-neon-high, sonnet -> gemini-4-hydrogen-high)."""
     if not claude_model:
         return DEFAULT_AGY_THINK_MODEL
     m = claude_model.strip().lower()
@@ -1147,7 +1147,7 @@ CLAUDE_THINK_MODEL_NAMES = ("claude-opus-5-5", "opus")
 def route_thinker(model=None, codex_state_file=None, min_5h=DEFAULT_THINK_MIN_5H, min_weekly=DEFAULT_THINK_MIN_WEEKLY,
                   current_time=None, agy_state_file=None, priority=None):
     """
-    Thinking-mode chain: Claude Opus 5.5 and Gemini 4 Argon under think quota.
+    Thinking-mode chain: Claude Opus 5.5 and Gemini 4 Neon under think quota.
     When a priority chain is specified (e.g. 'claude:claude-opus-5-5,agy:gemini-4-argon' or
     'agy:gemini-4-argon > claude:claude-opus-5-5'), candidates are evaluated in that priority order.
     An explicit model pins its provider (Claude-family -> claude only, AGY-family -> agy only).
@@ -3076,7 +3076,7 @@ def main():
   1: Task execution failed (or error in execution)
   2: Invalid arguments / missing required task prompt / a disabled agent was named
   10: Insufficient quota (signals orchestrator to fall back to internal Claude subagent)
-  12: deep-design-v1 thinker unavailable (Claude Opus 5.5 / Gemini 4 Argon) or forbidden model
+  12: deep-design-v1 thinker unavailable (Claude Opus 5.5 / Gemini 4 Neon) or forbidden model
   13: Worker exited 0 but the verify command failed (twice); nothing was merged
   14: DISK_LOW: filesystem free space < 40 GB (run ~/bin/dsk-clean; override with DISPATCH_IGNORE_DISK=1)
   75: Stop a --wait after SECONDS and exit if the job is still running
@@ -3131,9 +3131,9 @@ def main():
                         help="Read-only scouting mode: routes to haiku (claude) or gemini-3.8-flash-high (agy) with effort low (or medium when complexity >= 1.5) and skips verify by default")
     parser.add_argument("--escalate", action="store_true",
                         help="Escalate implementation task from default 3.8-flash worker tier to the frontier AGY model (AGY_THINK_MODEL)")
-    parser.add_argument("--think", action="store_true", help="Heavy thinking mode: Frontier models (Claude Opus 5.5 or Gemini 4 Argon)")
+    parser.add_argument("--think", action="store_true", help="Heavy thinking mode: Frontier models (Claude Opus 5.5 or Gemini 4 Neon)")
     parser.add_argument("--capability", type=str, default=None, choices=["deep-design-v1"],
-                        help="Enforce capability contract (e.g. 'deep-design-v1' restricts models to Frontier thinkers: Claude Opus 5.5 or Gemini 4 Argon and fails closed with exit code 12)")
+                        help="Enforce capability contract (e.g. 'deep-design-v1' restricts models to Frontier thinkers: Claude Opus 5.5 or Gemini 4 Neon and fails closed with exit code 12)")
     parser.add_argument("--attestation-file", type=str, default=None, help="Explicit path to write Thinker attestation JSON (.thinker.json)")
     parser.add_argument("--context", nargs="+", dest="context_files", help="Paths to context/reference files or directories")
     parser.add_argument("--output-file", type=str, default=None, help="File path where worker must write primary deliverable")
@@ -3306,7 +3306,7 @@ def main():
             min_5h = DEFAULT_THINK_MIN_5H
         if "--min-weekly" not in sys.argv:
             min_weekly = DEFAULT_THINK_MIN_WEEKLY
-        # Explicit agents are respected; otherwise route_thinker picks Claude Opus 5.5 / Gemini 4 Argon.
+        # Explicit agents are respected; otherwise route_thinker picks Claude Opus 5.5 / Gemini 4 Neon.
         if chosen_agent == "codex":
             chosen_model = normalize_model_name("codex", chosen_model) if chosen_model else DEFAULT_CODEX_THINK_MODEL
     if chosen_agent == "claude":

@@ -80,7 +80,7 @@ class TestWrite(SyncAgentRulesCase):
         text = self.target.read_text()
         self.assertIn("AGY Harness Tool-Mapping Banner", text)
         self.assertIn("invoke_subagent + define_subagent", text)
-        self.assertIn("gemini-4-argon", text)
+        self.assertIn("gemini-4-neon", text)
 
     def test_import_line_is_resolved_inline(self):
         self.run_tool("--write")

@@ -1410,24 +1410,24 @@ class TestBatchAndAsyncFeatures(unittest.TestCase):
         self.assertEqual(dispatch_mod.normalize_model_name("claude", "opus"), "claude-opus-5-5")
 
     def test_normalize_model_name_agy_aliases(self):
-        self.assertEqual(dispatch_mod.normalize_model_name("agy", "argon"), "gemini-4-argon-medium")
+        self.assertEqual(dispatch_mod.normalize_model_name("agy", "argon"), "gemini-4-neon-high")
         self.assertEqual(dispatch_mod.normalize_model_name("agy", "argon-low"), "gemini-4-argon-low")
         self.assertEqual(dispatch_mod.normalize_model_name("agy", "argon-high"), "gemini-4-argon-high")
-        self.assertEqual(dispatch_mod.normalize_model_name("agy", "gemini-4-argon"), "gemini-4-argon-medium")
-        self.assertEqual(dispatch_mod.normalize_model_name("agy", "gemini-4-argon-medium"), "gemini-4-argon-medium")
-        self.assertEqual(dispatch_mod.normalize_model_name("agy", "gemini-4-argon-thinking"), "gemini-4-argon-medium")
-        self.assertEqual(dispatch_mod.normalize_model_name("agy", "carbon"), "gemini-4-carbon-medium")
+        self.assertEqual(dispatch_mod.normalize_model_name("agy", "gemini-4-argon"), "gemini-4-neon-high")
+        self.assertEqual(dispatch_mod.normalize_model_name("agy", "gemini-4-argon-medium"), "gemini-4-neon-high")
+        self.assertEqual(dispatch_mod.normalize_model_name("agy", "gemini-4-argon-thinking"), "gemini-4-neon-high")
+        self.assertEqual(dispatch_mod.normalize_model_name("agy", "carbon"), "gemini-4-neon-high")
         self.assertEqual(dispatch_mod.normalize_model_name("agy", "carbon-low"), "gemini-4-carbon-low")
         self.assertEqual(dispatch_mod.normalize_model_name("agy", "carbon-high"), "gemini-4-carbon-high")
-        self.assertEqual(dispatch_mod.normalize_model_name("agy", "gemini-4-carbon"), "gemini-4-carbon-medium")
+        self.assertEqual(dispatch_mod.normalize_model_name("agy", "gemini-4-carbon"), "gemini-4-neon-high")
         self.assertEqual(dispatch_mod.normalize_model_name("agy", "hydrogen"), "gemini-4-hydrogen-high")
         self.assertEqual(dispatch_mod.normalize_model_name("agy", "hydrogen-low"), "gemini-4-hydrogen-low")
         self.assertEqual(dispatch_mod.normalize_model_name("agy", "hydrogen-medium"), "gemini-4-hydrogen-medium")
         self.assertEqual(dispatch_mod.normalize_model_name("agy", "hydrogen-xhigh"), "gemini-4-hydrogen-xhigh")
         self.assertEqual(dispatch_mod.normalize_model_name("agy", "orchestrator"), "gemini-pro-orchestrator")
         self.assertEqual(dispatch_mod.normalize_model_name("agy", "orchestrator-argon"), "gemini-pro-orchestrator-argon")
-        self.assertEqual(dispatch_mod.map_claude_to_agy_model("opus"), "gemini-4-argon-medium")
-        self.assertEqual(dispatch_mod.map_claude_to_agy_model("claude-opus-5-5"), "gemini-4-argon-medium")
+        self.assertEqual(dispatch_mod.map_claude_to_agy_model("opus"), "gemini-4-neon-high")
+        self.assertEqual(dispatch_mod.map_claude_to_agy_model("claude-opus-5-5"), "gemini-4-neon-high")
         self.assertEqual(dispatch_mod.map_claude_to_agy_model("sonnet"), "gemini-4-hydrogen-high")
         self.assertEqual(dispatch_mod.map_claude_to_agy_model("claude-sonnet-5-5"), "gemini-4-hydrogen-high")
 
@@ -1450,7 +1450,7 @@ class TestBatchAndAsyncFeatures(unittest.TestCase):
                 self.assertFalse(el2, msg2)
                 self.assertEqual(rw_2, 40.0)
 
-            # 3. Red zone: 98% used -> 2% remaining -> priority chain falls back to agy:gemini-4-argon-medium
+            # 3. Red zone: 98% used -> 2% remaining -> priority chain falls back to agy (argon alias resolves to gemini-4-neon-high)
             with open(cfile, "w", encoding="utf-8") as f:
                 json.dump({"payload": {"rate_limits": {"seven_day": {"used_percentage": 98}}}}, f)
             afile = os.path.join(td, "agy-obs.json")
@@ -1460,7 +1460,7 @@ class TestBatchAndAsyncFeatures(unittest.TestCase):
                 agent, model, el3, _r5, _rw, _msg, _fb = dispatch_mod.route_thinker(
                     agy_state_file=afile, priority="claude:claude-opus-5-5,agy:gemini-4-argon-medium"
                 )
-                self.assertEqual((agent, model, el3), ("agy", "gemini-4-argon-medium", True))
+                self.assertEqual((agent, model, el3), ("agy", "gemini-4-neon-high", True))
         self.assertEqual(dispatch_mod.normalize_model_name("agy", "flash"), "gemini-3.8-flash-high")
         self.assertEqual(dispatch_mod.normalize_model_name("agy", "3.8-flash"), "gemini-3.8-flash-high")
         self.assertEqual(dispatch_mod.normalize_model_name("agy", "gemini-3.8-flash-high"), "gemini-3.8-flash-high")
@@ -1738,17 +1738,17 @@ class TestThinkerRouting(unittest.TestCase):
         self._codex_quota(100.0, 100.0)
         proc = self._run("--dry-run", "--model", "gemini-4-argon")
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertIn("to agy with gemini-4-argon", proc.stdout)
+        self.assertIn("to agy with gemini-4-neon-high", proc.stdout)
 
     def test_argon_alias_allowed_under_deep_design(self):
         self._codex_quota(100.0, 100.0)
         proc = self._run("--dry-run", "--model", "argon")
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertIn("to agy with gemini-4-argon", proc.stdout)
+        self.assertIn("to agy with gemini-4-neon-high", proc.stdout)
 
     def test_carbon_and_orchestrator_allowed_under_deep_design(self):
         self._codex_quota(100.0, 100.0)
-        for m, expected in (("carbon", "gemini-4-carbon-medium"), ("gemini-4-carbon-high", "gemini-4-carbon-high"), ("gemini-pro-orchestrator", "gemini-pro-orchestrator")):
+        for m, expected in (("carbon", "gemini-4-neon-high"), ("gemini-4-carbon-high", "gemini-4-carbon-high"), ("gemini-pro-orchestrator", "gemini-pro-orchestrator")):
             proc = self._run("--dry-run", "--model", m)
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertIn(f"to agy with {expected}", proc.stdout)
@@ -1757,7 +1757,7 @@ class TestThinkerRouting(unittest.TestCase):
         self._codex_quota(100.0, 100.0)
         proc = self._run("--dry-run", "--model", "gemini-4-argon", capability=False)
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertIn("to agy with gemini-4-argon", proc.stdout)
+        self.assertIn("to agy with gemini-4-neon-high", proc.stdout)
 
     def test_thinking_rejects_gemini_3_8_flash(self):
         self._fake("claude")
@@ -1804,7 +1804,7 @@ class TestThinkerRouting(unittest.TestCase):
         proc = self._run("--dry-run", "--priority", "claude:claude-opus-5-5,agy:gemini-4-argon",
                          env_extra={"DISPATCH_THINKER_SKIP_CLAUDE": "1"})
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertIn("to agy with gemini-4-argon", proc.stdout)
+        self.assertIn("to agy with gemini-4-neon-high", proc.stdout)
 
     def test_fallback_priority_both_unavailable_fails_closed_12(self):
         self._fake("claude")
@@ -1814,7 +1814,7 @@ class TestThinkerRouting(unittest.TestCase):
         self.assertEqual(proc.returncode, 12)
         self.assertIn("Thinker unavailable", proc.stderr)
 
-    def test_escalate_flag_routes_to_gemini_4_argon(self):
+    def test_escalate_flag_routes_to_gemini_4_neon(self):
         self._codex_quota(100.0, 100.0)
         proc = subprocess.run(
             [sys.executable, str(self.WORKER_BIN), "--escalate", "--state-file", str(self.codex_state),
@@ -1822,7 +1822,7 @@ class TestThinkerRouting(unittest.TestCase):
             capture_output=True, text=True, env={"PATH": f"{self.fake_bin}:/usr/bin:/bin", "DISPATCH_IGNORE_DISK": "1"},
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertIn("to agy with gemini-4-argon", proc.stdout)
+        self.assertIn("to agy with gemini-4-neon-high", proc.stdout)
 
     def test_dispatch_thinker_binary_dry_run_with_fallback(self):
         self._fake("claude")
@@ -1846,7 +1846,7 @@ class TestThinkerRouting(unittest.TestCase):
             capture_output=True, text=True, env=env,
         )
         self.assertEqual(proc2.returncode, 0, proc2.stderr)
-        self.assertIn("to agy with gemini-4-argon", proc2.stdout)
+        self.assertIn("to agy with gemini-4-neon-high", proc2.stdout)
 
 
 class TestEffortHelpers(unittest.TestCase):
@@ -2513,7 +2513,7 @@ class TestCodexDisabled(unittest.TestCase):
         self.assertNotIn("codex", proc.stdout.lower())
 
 
-    def test_thinker_auto_switches_to_agy_argon_when_claude_quota_is_low(self):
+    def test_thinker_auto_switches_to_agy_neon_when_claude_quota_is_low(self):
         self._fake_claude()
         claude_state = self.root / "claude_low.json"
         claude_state.write_text(json.dumps({
@@ -2525,7 +2525,7 @@ class TestCodexDisabled(unittest.TestCase):
         with mock.patch.dict(os.environ, {"CLAUDE_QUOTA_STATE_FILE": str(claude_state)}):
             proc = self._run("--think", "--dry-run", "--task", "x")
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertIn("to agy with gemini-4-argon-medium", proc.stdout)
+        self.assertIn("to agy with gemini-4-neon-high", proc.stdout)
         self.assertIn("AUTO-SWITCH claude->agy", proc.stdout)
 
 
@@ -3442,12 +3442,26 @@ if __name__ == "__main__":
 
 class TestDiskGuardStillRefuses(unittest.TestCase):
     def test_low_disk_without_override_exits_14(self):
-        env = {k: v for k, v in os.environ.items() if k != "DISPATCH_IGNORE_DISK"}
+        # Quota comes from a temp file, never the host: with no quota the route exits 10 before the disk guard runs.
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        tmp = Path(td.name)
+        agy_state = tmp / "agy.json"
+        agy_state.write_text(json.dumps({"windows": [
+            {"kind": "five_hour", "remaining_percent": 100.0},
+            {"kind": "weekly", "remaining_percent": 100.0},
+        ]}), encoding="utf-8")
+        env = {k: v for k, v in os.environ.items() if "DISPATCH" not in k}
+        env.update({
+            "DISPATCH_CONFIG_FILE": str(tmp / "no-config.env"),
+            "DISPATCH_EVENTS_FILE": str(tmp / "events.jsonl"),
+            "AGY_QUOTA_STATE_FILE": str(agy_state),
+        })
         code = (
             "import runpy, shutil, sys, collections\n"
             "U = collections.namedtuple('U', 'total used free')\n"
             "shutil.disk_usage = lambda p: U(100, 99, 1)\n"
-            f"sys.argv = ['dispatch-worker', '--task', 'x', '--dry-run', '--cwd', {str(Path.cwd())!r}]\n"
+            f"sys.argv = ['dispatch-worker', '--agent', 'agy', '--task', 'x', '--dry-run', '--cwd', {str(tmp)!r}]\n"
             f"runpy.run_path({str(SCRIPT_PATH)!r}, run_name='__main__')\n"
         )
         proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env)
