@@ -25,7 +25,7 @@ When executing inside Antigravity (`agy`), orchestrators MUST prioritize native 
   - `Workspace: "share"`: Zero-copy shared repository worktree for parallel disjoint tasks (optimal speed & disk usage).
   - `Workspace: "branch"`: Isolated cloned/branched worktree for overlapping files or high-blast-radius edits.
   - `Workspace: "inherit"`: Shares the exact working directory for read-only research, codebase grep, or diagnostic runs.
-- **`send_message`**: Multi-turn warm fix loops. In Round 2 fixes, send feedback directly to the idle implementer subagent's `conversationID`. Zero cold-start token penalty; preserves context from Round 1.
+- **`send_message`**: The one warm fix round. Send the review findings directly to the idle implementer subagent's `conversationID`. Zero cold-start token penalty; preserves the implementer's context.
 - **`define_subagent`**: Declare specialized session-scoped subagents (e.g. `code-reviewer`, `self-grill-auditor`) with tailored system prompts and tool restrictions.
 - **`manage_subagents`**: Inspect running subagents (`Action: "list"`), kill stalled agents (`Action: "kill"`), or clean up.
 - **Liveness Watchdog for Long Subagents (Anti-502 Stall Rule)**:
@@ -40,9 +40,9 @@ When executing inside Antigravity (`agy`), orchestrators MUST prioritize native 
   - Step 2 Test verification (`Verify`) and Step 4 simplification (`/simplify`, `README.md` sync, `graft build`).
 - **Frontier Tier (`Model: "inherit"` or `"pro"`, `gemini-4-neon` / `gemini-4-carbon-{low,medium,high}` / `gemini-pro-orchestrator`) — for complex, ambiguous, or high-risk work:**
   - Thin orchestrator thinking, brainstorming, spec writing, and plan drafting on the main thread.
-  - Complex, subtle, or architectural implementation tasks directly from Round 1 when a fast model would struggle.
+  - Complex, subtle, or architectural implementation tasks directly from the first dispatch when a fast model would struggle.
   - Step 3 Adversarial review (`code-reviewer`, `self-grill-audit`; content review uses `gemini-4-neon-low`).
-  - Escalation: If a fast subagent fails review/verification on Round 2, terminate it (`manage_subagents(Action: "kill")`) and escalate to a fresh frontier subagent (`Model: "inherit"` or `"pro"`).
+  - Second fix round, serious findings only: if a Critical or Important finding is still open after the one fix round and its scoped re-review, terminate the implementer (`manage_subagents(Action: "kill")`) and give those findings to a fresh frontier subagent (`Model: "pro"`). There is no third round.
 
 ### Mode 1b: T3 Code Native Cross-Provider Delegation (`t3-code:delegate_task`)
 
@@ -61,7 +61,7 @@ When orchestrating from Claude Code, OpenCode, or headless CI:
    - Default worker model is `agy:gemini-3.8-flash-high`.
    - **Always pass `--agent agy`.** The tool's own default is `auto`; never rely on it and never write `--agent auto`.
 4. **Escalation Flag (`--escalate`)**:
-   - Pass `--escalate` to route implementation tasks directly to `gemini-4-argon` (for Round 3+ retries or complex tasks).
+   - Pass `--escalate` to route an implementation task to the frontier AGY model (`AGY_THINK_MODEL`, default `gemini-4-neon-high`): for a complex task, or for the second fix round on a still-open Critical or Important finding.
 5. **Frontier Thinking Mode (`dispatch-thinker` / `--capability deep-design-v1`)**:
    - Routes to **Claude Opus 5.5** or **Gemini 4 Argon** (`gemini-4-argon`). Fails closed (exit code `12`) if neither frontier model is available or an ineligible model is requested.
 6. **Prompt Contract & Scoped Verification**: Wraps prompts with non-negotiable standing rules (TDD cycle, new commits only / never amend, preserving protected configs like `.release.json`, running targeted tests for touched modules, and visual integrity forbidding invented CSS classes).
@@ -104,8 +104,9 @@ dispatch-worker --agent agy --batch-file tasks.json --max-parallel 4 --cwd "$REP
 dispatch-worker --agent agy --task "Heavy refactor in src/engine" --detach --cwd "$REPO_DIR" \
   --verify-cmd "<cmd>" --acceptance-file "$ACCEPTANCE_FILE" --timeout 9000
 
-# --- Escalation Mode (Frontier Gemini 4 Argon Implementation) ---
-# Escalate from default 3.8-flash worker to frontier Gemini 4 Argon for Round 3 fixes or complex architectural tasks
+# --- Escalation Mode (Frontier AGY Implementation) ---
+# Escalate from the default 3.8-flash worker to the frontier AGY model for a complex architectural task,
+# or for the second fix round on a still-open Critical or Important finding
 dispatch-worker --agent agy --escalate --task "Fix complex concurrency race in src/engine" \
   --cwd "$WORKTREE_DIR" --verify-cmd "<cmd>"
 
@@ -259,7 +260,7 @@ When running inside **T3 Code** (where the `t3-code` MCP server exposes `delegat
 
 Inside AGY, never shell out to `dispatch-worker`. Use native tools with fit-to-task model selection:
 
-1. **Round 1 Implementation (Fit-to-Task — `flash` for bounded tasks, `inherit`/`pro` for complex/ambiguous tasks)**:
+1. **Implementation (Fit-to-Task — `flash` for bounded tasks, `inherit`/`pro` for complex/ambiguous tasks)**:
    ```json
    invoke_subagent(
      TypeName: "self",
@@ -269,23 +270,23 @@ Inside AGY, never shell out to `dispatch-worker`. Use native tools with fit-to-t
      Prompt: "Goal: Implement Task N from plan.md...\nFiles in scope: ...\nAcceptance criteria: ...\nVerify command: ..."
    )
    ```
-2. **Round 2 Fix Loop (Warm Continuity via `send_message`)**:
-   Instead of respawning a fresh subagent, send reviewer feedback directly to the idle implementer subagent's conversation ID:
+2. **Fix round 1 of 1 (Warm Continuity via `send_message`)**:
+   The cap is ONE fix round plus ONE scoped re-review for every batch (global rule 7, `subagent-driven-development`). Instead of respawning a fresh subagent, send reviewer feedback directly to the idle implementer subagent's conversation ID:
    ```json
    send_message(
      Recipient: "<implementer-conversation-id>",
      Message: "Verification/Review failed with output: ... Please fix and re-verify."
    )
    ```
-3. **Round 3+ Escalation (Argon Frontier)**:
-   If Round 2 fails verification or review, terminate the Flash subagent (`manage_subagents(Action: "kill", ConversationIds: ["<implementer-conversation-id>"])`) and escalate to a fresh frontier subagent:
+3. **Second fix round, serious findings only (Fresh Frontier)**:
+   Only when the scoped re-review leaves a Critical or Important finding open (or one at global rule 7's severity floor), terminate the implementer (`manage_subagents(Action: "kill", ConversationIds: ["<implementer-conversation-id>"])`) and give those findings, and nothing else, to a fresh frontier subagent. Open Minor findings get no second round. There is no third round for anything: what is still open goes to the breaker in `subagent-driven-development` (a serious finding still open is reported to the owner, never parked).
    ```json
    invoke_subagent(
      TypeName: "self",
-     Role: "Escalated Implementer",
-     Model: "inherit",  // runs on gemini-4-argon
+     Role: "Second-Round Implementer",
+     Model: "pro",  // "inherit" does not escalate from a fast main thread
      Workspace: "branch",
-     Prompt: "Escalated: Implement Task N from plan.md...\nReason for escalation: ..."
+     Prompt: "Fix only these open Critical/Important findings on Task N from plan.md: ...\nWhat the first fix round tried: ..."
    )
    ```
 4. **Step 3 Adversarial Review Gate**:
@@ -318,7 +319,7 @@ dispatch-worker --agent agy --detach \
 dispatch-worker --wait [job-id] --timeout 4200
 ```
 - If exit code is `0`: apply "Accepting a Result", then proceed to Gate 1 / Review Gate with the ≤ 15-line report as the test evidence.
-- If Round 2 fails, escalate to Argon on Round 3 via `--escalate`:
+- Fix loop cap (same as `subagent-driven-development`): one fix round, then one scoped re-review. Only a still-open Critical or Important finding gets a second and last round, on a fresh frontier worker via `--escalate`:
   ```bash
   dispatch-worker --agent agy --escalate --detach ...
   ```

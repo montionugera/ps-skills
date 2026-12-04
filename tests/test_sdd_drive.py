@@ -806,6 +806,59 @@ Implement something.
             calls = self.worker_log.read_text().splitlines()
             self.assertEqual(len(calls), 0, "Worker must not be dispatched when Verify-Cmd is missing")
 
+    def _assert_stopped_over_cap(self, plan_text: str, over: str, extra_args: Optional[List[str]] = None) -> None:
+        plan = self.repo_dir / "big_plan.md"
+        plan.write_text(plan_text, encoding="utf-8")
+        proc = self.run_sdd_drive(["--plan", str(plan), "--cwd", str(self.repo_dir)] + (extra_args or []))
+        self.assertEqual(proc.returncode, 8, proc.stdout + proc.stderr)
+        sizes = re.search(r"brief is (\d+) bytes \(cap 20480\), plan is (\d+) bytes \(cap 81920\)", proc.stderr)
+        self.assertIsNotNone(sizes, proc.stderr)
+        self.assertEqual({"brief": int(sizes.group(1)) > 20480, "plan": int(sizes.group(2)) > 81920},
+                         {"brief": over == "brief", "plan": over == "plan"})
+        self.assertFalse(self.worker_log.exists() and self.worker_log.read_text().strip(), "no worker call over the cap")
+
+    def test_task_over_20480_bytes_stops_before_any_worker(self) -> None:
+        small = "## Task 1: Small\nVerify-Cmd: true\nok\n\n"
+        self._assert_stopped_over_cap(small + "## Task 2: Big\nVerify-Cmd: true\n" + "x" * 20480 + "\n", "brief")
+
+    def test_plan_over_81920_bytes_stops_before_any_worker(self) -> None:
+        self._assert_stopped_over_cap("# Plan\n" + "x" * 81920 + "\n\n## Task 1: Small\nVerify-Cmd: true\nok\n", "plan")
+
+    def test_batched_tasks_are_capped_as_the_one_brief_the_worker_gets(self) -> None:
+        half = "Verify-Cmd: true\n" + "x" * 11000 + "\n\n"
+        self._assert_stopped_over_cap("## Task 1: A\n" + half + "## Task 2: B\n" + half, "brief", ["--batch", "1,2"])
+
+    def test_cap_counts_bytes_not_characters(self) -> None:
+        self._assert_stopped_over_cap("## Task 1: A\nVerify-Cmd: true\n" + "\u0e01" * 7000 + "\n", "brief")
+
+    def test_task_of_exactly_the_cap_is_not_refused(self) -> None:
+        head = "## Task 1: A\nVerify-Cmd: true\n"
+        plan = self.repo_dir / "edge_plan.md"
+        plan.write_text(head + "x" * (20480 - len(head)))
+        proc = self.run_sdd_drive(["--plan", str(plan), "--cwd", str(self.repo_dir)])
+        self.assertNotEqual(proc.returncode, 8, proc.stderr)
+        self.assertTrue(self.worker_log.exists() and self.worker_log.read_text().strip())
+
+    def test_task_lines_inside_a_fence_or_without_a_number_do_not_hide_the_size(self) -> None:
+        self._assert_stopped_over_cap(
+            "## Task 1: A\nVerify-Cmd: true\n```md\n## Task 9 example\n```\n### Tasks to watch\n" + "z" * 25000 + "\n", "brief")
+
+    def test_plan_that_grows_during_the_run_is_stopped_at_the_next_task(self) -> None:
+        plan = self.repo_dir / "growing_plan.md"
+        plan.write_text("## Task 1: A\nVerify-Cmd: true\nok\n\n## Task 2: B\nVerify-Cmd: true\nok\n")
+        grower = self.fake_bin_dir / "grow-worker"
+        self._make_executable(grower, f"""#!/usr/bin/env python3
+import os, sys
+if "review" not in " ".join(sys.argv[1:]):
+    with open({str(plan)!r}, "a") as f:
+        f.write("y" * 30000 + "\\n")
+os.execv({str(self.fake_dispatch_worker)!r}, [{str(self.fake_dispatch_worker)!r}] + sys.argv[1:])
+""")
+        proc = self.run_sdd_drive(["--plan", str(plan), "--cwd", str(self.repo_dir)], env_overrides={"DISPATCH_WORKER_BIN": str(grower)})
+        self.assertEqual(proc.returncode, 8, proc.stdout + proc.stderr)
+        self.assertIn("Task 2 stopped", proc.stderr)
+        self.assertFalse((self.get_workspace(plan) / "task-2-brief.md").exists(), "a refused brief leaves no file")
+
     def test_finding_8_worker_status_dedicated_line_and_omitted_verified_fails(self) -> None:
         """Finding 8 / Criterion (5): Worker status comes from dedicated final status line;
         omitted verification counts as NOT verified.

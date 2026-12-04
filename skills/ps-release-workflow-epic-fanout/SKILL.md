@@ -51,7 +51,7 @@ When orchestrating inside Google Antigravity (`agy`):
 3. **Downstream Execution Dispatch (`enable_subagent_tools: true`)**:
    When approved slices proceed to execution via `epic-run`:
    - Subagents run with `Workspace: "branch"` or `Workspace: "share"`.
-   - Implementers run on `Model: "flash"` for Rounds 1–2, escalating to `Model: "inherit"` (Gemini 4 Argon) on Round 3.
+   - Implementers run on `Model: "flash"` for the implementation and its one fix round; a still-open Critical/Important finding gets a second and last round on a fresh Frontier subagent (`Model: "pro"`).
    - Subagents can define and invoke their own child workers when configured with `enable_subagent_tools: true`.
    - Adversarial slice reviews use `Model: "inherit"` (Gemini 4 Argon).
 

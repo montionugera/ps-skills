@@ -42,7 +42,7 @@ slice in order with `state`, `claimed_by`, `action`. Touch only slices in its `a
    /writing-plans (plan path `.claude/refined_backlog/F-NNN-<slug>/plan.md`), an independent
    /self-grill-audit of that plan (accepted cost), then /subagent-driven-development.
    - **In AGY**: plan + `self-grill-audit` on Frontier (`Model: "inherit"` / `gemini-4-argon`); Round 1-2 implementers on `Model: "flash"` (`gemini-3.8-flash-high`) with `Workspace: "share"` (disjoint files) or `"branch"`; nested dispatch via `enable_subagent_tools: true` (`define_subagent`) or direct `invoke_subagent`.
-   - **AGY fix rounds**: Round 2 sends reviewer feedback warm via `send_message(Recipient: "<convId>")` to the idle implementer; if Round 2 still fails, `manage_subagents(Action: "kill")` the Flash subagent and escalate Round 3 to Frontier (`Model: "inherit"`).
+   - **AGY fix rounds**: the ONE fix round sends reviewer feedback warm via `send_message(Recipient: "<convId>")` to the idle implementer, then ONE scoped re-review. Only a still-open Critical/Important finding gets a second and last round: `manage_subagents(Action: "kill")` the implementer and give those findings to a fresh Frontier subagent (`Model: "pro"`).
    - Brief the subagent: never ship, push, open a PR, promote, merge to main, or leave this worktree; never edit `_catalog.json`. On a resumed slice, tell it which plan tasks are already ticked.
 5. Independent whole-slice review of `git diff <base> HEAD`:
    - Always runs on Frontier Tier (`Model: "inherit"` / `gemini-4-argon` in AGY via the Rule 7 seats: `security-reviewer` + `aios-silent-failures`, + `golang-reviewer` for Go; `model: opus` in Claude Code); step 4's per-task reviews are per-phase and do not replace it.

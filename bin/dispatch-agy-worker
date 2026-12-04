@@ -3130,7 +3130,7 @@ def main():
     parser.add_argument("--scout", action="store_true",
                         help="Read-only scouting mode: routes to haiku (claude) or gemini-3.8-flash-high (agy) with effort low (or medium when complexity >= 1.5) and skips verify by default")
     parser.add_argument("--escalate", action="store_true",
-                        help="Escalate implementation task from default 3.8-flash worker tier to frontier gemini-4-argon")
+                        help="Escalate implementation task from default 3.8-flash worker tier to the frontier AGY model (AGY_THINK_MODEL)")
     parser.add_argument("--think", action="store_true", help="Heavy thinking mode: Frontier models (Claude Opus 5.5 or Gemini 4 Argon)")
     parser.add_argument("--capability", type=str, default=None, choices=["deep-design-v1"],
                         help="Enforce capability contract (e.g. 'deep-design-v1' restricts models to Frontier thinkers: Claude Opus 5.5 or Gemini 4 Argon and fails closed with exit code 12)")
