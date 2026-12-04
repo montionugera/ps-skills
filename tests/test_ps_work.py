@@ -9,7 +9,8 @@ from pathlib import Path
 
 import pytest
 
-from stub_exec import write_stub
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from stub_exec import write_stub  # noqa: E402
 
 
 COMMAND = Path(__file__).resolve().parents[1] / "bin" / "ps-work"

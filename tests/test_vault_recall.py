@@ -10,7 +10,8 @@ import time
 import unittest
 from pathlib import Path
 
-from stub_exec import write_stub
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from stub_exec import write_stub  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 HOOK = REPO_ROOT / "skills" / "agentic-vault" / "hooks" / "vault-recall.py"
@@ -216,8 +217,7 @@ open({repr(str(arg_file))}, "w").write(json.dumps(sys.argv[1:]))
 
     def test_query_failure_after_a_good_seed_adds_no_error(self):
         flaky = self.dir / "flaky-engine"
-        flaky.write_text("#!/bin/sh\ncase \"$*\" in *--query*) exit 1;; esac\n")
-        flaky.chmod(flaky.stat().st_mode | stat.S_IEXEC)
+        write_stub(flaky, "#!/bin/sh\ncase \"$*\" in *--query*) exit 1;; esac\n")
         self.assertEqual(self.run_hook(engine=flaky), "")
         self.assertEqual(len(self.rows("heartbeat.jsonl")), 1)
         self.assertEqual(self.rows("errors.jsonl"), [])

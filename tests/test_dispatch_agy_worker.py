@@ -16,7 +16,8 @@ import unittest
 from unittest import mock
 from pathlib import Path
 
-from stub_exec import write_stub
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from stub_exec import write_stub  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 BIN_DIR = REPO_ROOT / "bin"
