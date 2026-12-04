@@ -27,6 +27,11 @@ init            # once per repo — opt in
 `hotfix`, `sync-main`, `gc` (safely prune eligible merged feature worktrees). The guard fires automatically on Claude's
 own edit tools; see [`docs/lifecycle.md#guard-guarantees`](docs/lifecycle.md#guard-guarantees).
 
+- **Warm caches, never secrets:** new worktrees get the main checkout's ignored caches (`graft/`, `node_modules/`,
+  `target/`, ...) via `wt step copy-ignored`, but never `secrets/`, `*.prod`, `.env*.prod`, `*.key`, `*.pem`,
+  `*secret*.json` or SwiftPM `.build/`: they are excluded, and anything `wt` still copies inside a collapsed ignored
+  directory is stripped afterwards. Tracked files are never touched.
+
 ## Scripts
 
 | Script | What it does |
