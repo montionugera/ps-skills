@@ -96,8 +96,8 @@ When running inside Google Antigravity (`agy`), orchestrators use native subagen
 - **`manage_subagents`**: Supervise, list, and terminate active subagents.
 
 #### 80/20 Flash-First Tiering:
-- **80% Fast Worker Tier (`Model: "flash"` / `gemini-3.8-flash-high`)**: Fast exploration (`graft`), `.drawio` XML authoring, HTML rendering, Round 1–2 plan implementers, test verification (`Verify`), and simplification (`/simplify`).
-- **20% Frontier Tier (`Model: "inherit"` / `gemini-4-argon`)**: Thin orchestrator thinking/planning, Step 3 adversarial review (`code-reviewer`), and Round 3+ escalations.
+- **80% Fast Worker Tier (`Model: "flash"` / `gemini-3.8-flash-high`)**: Fast exploration (`graft`), `.drawio` XML authoring, HTML rendering, plan implementers and their one fix round, test verification (`Verify`), and simplification (`/simplify`).
+- **20% Frontier Tier (`Model: "inherit"` / `gemini-4-argon`)**: Thin orchestrator thinking/planning, Step 3 adversarial review (`code-reviewer`), and the second (last) fix round on a still-open Critical/Important finding.
 
 ### Mode 2: External CLI Dispatch (`dispatch-worker`)
 
@@ -135,7 +135,7 @@ export AI_AGENT_AUTO_DISPATCH_SKILL_DISPATCH_ROUTING_PREFERENCE="cursor:gemini-3
 | Env var | Default | Purpose |
 | :--- | :--- | :--- |
 | `CLAUDE_THINK_MODEL` | `claude-opus-5-5` | Claude thinker model id |
-| `AGY_THINK_MODEL` | `gemini-4-argon` | AGY thinker model id |
+| `AGY_THINK_MODEL` | `gemini-4-neon-high` | AGY thinker model id |
 | `THINK_EFFORT` | `medium` | Default reasoning effort for thinking tasks (`--effort` overrides) |
 | `CLAUDE_THINK_EFFORT` | unset | Claude-specific thinker effort override |
 | `AGY_THINK_EFFORT` | unset | AGY-specific thinker effort override |
