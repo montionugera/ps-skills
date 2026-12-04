@@ -167,12 +167,13 @@ listed = subprocess.run(["git", "ls-files", "-z", "--others", "--ignored", "--ex
 for entry in filter(None, listed.split("\\0")):
     s, d = src / entry.rstrip("/"), target / entry.rstrip("/")
     d.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copytree(s, d) if s.is_dir() else shutil.copy2(s, d)
+    shutil.copytree(s, d, dirs_exist_ok=True) if s.is_dir() else shutil.copy2(s, d)
 """
 
 _LEAKS = (
     "secrets/.env.auth.prod", "secrets/.rebuild-prod-secrets.json", "foo.key", "cert.pem", ".env.prod",
     "packages/swift/.build/debug/Mod.swiftmodule", "sub/deep.key", "deploy/secrets/token.prod",
+    "sub/Cert.PEM", "sub/Client_Secret.json", "sub/conf.prod/settings.yaml", "sub/Secrets/token",
 )
 
 
@@ -248,3 +249,23 @@ def test_seed_survives_a_failing_wt(tmp_repo: Path, tmp_path: Path, monkeypatch)
     add_worktree_new_branch(tmp_repo, wt_path, "feat/fail", "main")
     assert (wt_path / "example.secret.json").read_text() == "tracked\n"
     assert not (wt_path / "foo.key").exists()
+
+
+def test_seed_warns_instead_of_failing_when_a_secret_cannot_be_removed(
+    tmp_repo: Path, tmp_path: Path, monkeypatch, capsys
+):
+    _repo_with_secrets(tmp_repo)
+    (tmp_repo / "sub" / "ro").mkdir()
+    (tmp_repo / "sub" / "ro" / "app.key").write_text("k\n")
+    (tmp_repo / "sub" / "ro").chmod(0o555)
+    _stub_wt(tmp_path, monkeypatch)
+    wt_path = tmp_repo.parent / "wt-ro"
+    try:
+        add_worktree_new_branch(tmp_repo, wt_path, "feat/ro", "main")
+        assert "could not strip" in capsys.readouterr().err
+        assert not (wt_path / "foo.key").exists()
+        assert (wt_path / "example.secret.json").read_text() == "tracked\n"
+    finally:
+        for ro in (tmp_repo / "sub" / "ro", wt_path / "sub" / "ro"):
+            if ro.exists():
+                ro.chmod(0o755)
