@@ -117,13 +117,19 @@ Build each lane's inline brief directly from `.claude/team-org.json` (do not rel
 
 | Harness | Dispatch Mechanism | `pro` | `standard` | `flash` |
 |---|---|---|---|---|
-| **Claude Code** | `Agent` with inline brief from lane JSON (do not expect native `subagent_type:<lane-id>`) | `opus` (`claude-opus-5-5`) | `sonnet` (`claude-sonnet-5-5`) | `haiku` |
-| **AGY (Gemini)** | `invoke_subagent` with inline brief from lane JSON (**NEVER** `/teamwork`) | `Model: "pro"` (`gemini-4-neon`) | `Model: "pro"` or `Model: "flash"` (fit-to-task) | `Model: "flash"` |
+| **Claude Code** (primary) | `Agent` with inline brief from lane JSON (do not expect native `subagent_type:<lane-id>`) | `opus` (`claude-opus-5-5`), or `fable` (`claude-fable-5-2`, `medium+`) for planner / spec / falsifier | `sonnet` (`claude-sonnet-5-5`) | `haiku` |
+| **AGY (Gemini)** (overflow only) | `invoke_subagent` with inline brief from lane JSON (**NEVER** `/teamwork`) | `Model: "pro"` (`gemini-4-neon`) | `Model: "pro"` or `Model: "flash"` (fit-to-task) | `Model: "flash"` |
 | **Codex** | Fresh subagent / worker with inline brief from lane JSON | `gpt-6.1-terra` (high) / frontier review | `gpt-6.1-terra` (medium) | fast tier |
 
+**Claude-first routing (JOYMIFY_POLICY.md §2, global Rule #8):**
+- **Planner + spec builder + falsifier:** `fable` (`claude-fable-5-2`, effort `medium+`) is allowed and preferred when the task needs frontier planning, spec work or adversarial verification.
+- **3D / modeling / visual lanes:** `opus` (`claude-opus-5-5`) minimum, or `fable` `medium+`; never below `opus` on Claude.
+- **General coding:** `opus` / `sonnet`. **Lookups / mechanical:** `haiku`.
+- **AGY:** overflow only (Claude quota tight or explicitly requested).
+
 **Standing prohibitions:**
-- **NEVER** use Fable for any delegated lane, integrator, or falsifier.
 - **NEVER** use `/teamwork` for wave lanes.
+- **NEVER** use `xhigh` effort for wave lanes.
 
 ---
 
