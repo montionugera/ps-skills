@@ -404,6 +404,6 @@
     "id": "I-066",
     "title": "Fix 13 stale Argon and cross-platform test failures",
     "created_at": "2026-12-04T10:29:44.593421+00:00",
-    "promoted_to": null
+    "promoted_to": "F-050"
   }
 ]

@@ -621,5 +621,14 @@
     "shipped_at": "2026-12-04T09:20:26.787433+00:00",
     "shipped_sha": "36cabeb9fc53e0150773ddb5404f1f8d6ac550b6",
     "promoted_at": "2026-12-04T09:43:04.926270+00:00"
+  },
+  {
+    "id": "F-050",
+    "title": "Fix 13 stale Argon and cross-platform test failures",
+    "from_idea": "I-066",
+    "created_at": "2026-12-04T10:30:08.775046+00:00",
+    "claimed_by": null,
+    "status": "open",
+    "release_version": null
   }
 ]
