@@ -405,5 +405,11 @@
     "title": "Fix 13 stale Argon and cross-platform test failures",
     "created_at": "2026-12-04T10:29:44.593421+00:00",
     "promoted_to": "F-050"
+  },
+  {
+    "id": "I-067",
+    "title": "Warm fresh test stubs so macOS first-exec checks cannot hit 1-2s timeouts",
+    "created_at": "2026-12-04T11:26:52.539350+00:00",
+    "promoted_to": null
   }
 ]
