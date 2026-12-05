@@ -67,15 +67,15 @@ Append to the spec:
   Applied: <one line per fix>. Answered from disk: <n>. Asked at gate: <n>. Assumed: <n>.
 ```
 
-Then log the same counts as one JSONL event for the SDD metrics exporter, when the helper is installed. Use the repo's directory name as the project, the spec path relative to the repo root, and add `--feature-id F-NNN` (or `I-NNN`) when the spec belongs to one. Append the Heavy audit flags only when it ran. A missing helper or a failed call never blocks the review: note it in one line and go on.
+Then log the same counts as one JSONL event for the SDD metrics exporter, when the helper is installed. Use the repo's directory name as the project and the spec path relative to the repo root. Bracketed flags are optional: keep `--feature-id` only when the spec belongs to an `F-NNN` or `I-NNN`, and the Heavy audit group only when it ran (never pass `0` for a step that did not run). A missing helper or a failed call never blocks the review: note it in one line and go on.
 
 ```bash
 command -v record-sdd-spec-review >/dev/null && record-sdd-spec-review \
   --project <repo> --spec-path <rel-path> --lenses <tech,qa,product,ux> \
   --raw-findings <n> --merged-findings <m> \
   --dropped-bad-citation <a> --dropped-dup <b> --dropped-low-conf <c> \
-  --facts-true <t> --facts-total <total> --falsified-count <f> \
-  --diagram-findings <d> --reaudit-open <open>
+  [--feature-id <F-NNN>] \
+  [--facts-true <t> --facts-total <total> --falsified-count <f> --diagram-findings <d> --reaudit-open <open>]
 ```
 
 ## Heavy audit (user, 2026-12-04: "For planning and spec, we should add heavy audit process on this step")

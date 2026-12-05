@@ -15,10 +15,10 @@ REQUIRED_FLAGS = {
 }
 
 
-def step6() -> str:
-    m = re.search(r"^### 6\. Record\n(.*?)^## (?!Appendix)", SKILL.read_text(encoding="utf-8"), re.S | re.M)
+def step6_command() -> str:
+    m = re.search(r"^### 6\. Record\n.*?^```bash\n(.*?)^```", SKILL.read_text(encoding="utf-8"), re.S | re.M)
     if not m:
-        raise AssertionError("spec-review SKILL.md has no '### 6. Record' section")
+        raise AssertionError("spec-review SKILL.md '### 6. Record' has no ```bash command block")
     return m.group(1)
 
 
@@ -28,16 +28,16 @@ def documented_flags(text: str) -> set[str]:
 
 class SpecReviewRecordHookTest(unittest.TestCase):
     def test_step6_calls_helper_only_when_installed(self):
-        self.assertIn(f"command -v {HELPER} >/dev/null && {HELPER}", step6())
+        self.assertIn(f"command -v {HELPER} >/dev/null && {HELPER}", step6_command())
 
     def test_step6_names_every_flag(self):
-        self.assertEqual(REQUIRED_FLAGS - documented_flags(step6()), set())
+        self.assertEqual(REQUIRED_FLAGS - documented_flags(step6_command()), set())
 
     def test_documented_flags_are_accepted_by_helper(self):
         if not shutil.which(HELPER):
             self.skipTest(f"{HELPER} not installed")
         help_text = subprocess.run([HELPER, "--help"], capture_output=True, text=True, check=True).stdout
-        self.assertEqual(documented_flags(step6()) - documented_flags(help_text), set())
+        self.assertEqual(documented_flags(step6_command()) - documented_flags(help_text), set())
 
 
 if __name__ == "__main__":
