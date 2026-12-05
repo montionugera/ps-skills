@@ -758,11 +758,16 @@ def _promote_release(
                 f"{(merged.stderr or merged.stdout or '').strip()}\n"
                 f"Merge manually, then run: promote_release.py --cleanup-only {version}"
             )
+        result["merged"] = True
+        if keep:
+            result["cleaned_up"] = False
+            print(f"   --keep: skipped cleanup; run promote_release.py --cleanup-only {version}",
+                  file=sys.stderr)
+            return result
         # verify_pr=False: the PR was squash-merged two lines up — the
         # merged state is known by construction.
         cleaned = cleanup(repo, version=version, gh_runner=gh_runner, verify_pr=False)
         result["unverified"] = cleaned.get("unverified", [])
-        result["merged"] = True
         result["cleaned_up"] = True
         return result
 
@@ -915,6 +920,26 @@ def _reopen_stranded(repo: Path, version: str, stranded: list[dict]) -> None:
                else f"`psrw claim {fid}` and `psrw ship`."),
             file=sys.stderr,
         )
+
+
+def _backup_dirty_release_files(rel_wt: Path, repo_name: str, version: str) -> Path | None:
+    """Copy uncommitted files in _release (often another session's WIP) out of
+    the tree before `worktree remove --force` deletes them. Returns the backup dir."""
+    out = subprocess.run(["git", "-C", str(rel_wt), "status", "--porcelain", "-z",
+                          "--untracked-files=all"], capture_output=True, text=True).stdout
+    paths = [e[3:] for e in out.split("\0") if len(e) > 3 and e[:2] != "R "]
+    paths = [p for p in paths if (rel_wt / p).is_file()]
+    if not paths:
+        return None
+    root = Path(os.environ.get("PSRW_WIP_BACKUP_DIR", Path.home() / ".local/state/psrw/wip-backup"))
+    dest = root / repo_name / f"{version}-{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}"
+    for p in paths:
+        (dest / p).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(rel_wt / p, dest / p)
+    print(f"WARNING: _release had {len(paths)} uncommitted file(s) (another session's work?); "
+          f"backed up to {dest} before removing the worktree: {', '.join(paths[:10])}",
+          file=sys.stderr)
+    return dest
 
 
 def cleanup(repo: Path, version: str, *, gh_runner=subprocess.run,
@@ -1090,6 +1115,7 @@ def cleanup(repo: Path, version: str, *, gh_runner=subprocess.run,
     # Remove _release worktree FIRST (must precede release branch deletion).
     rel_wt = repo / ".claude" / "worktrees" / "_release"
     if rel_wt.exists():
+        _backup_dirty_release_files(rel_wt, repo.name, version)
         try:
             remove_worktree(repo, rel_wt, force=True)
         except GitError:

@@ -660,5 +660,17 @@
     "shipped_at": "2026-12-04T12:49:07.004542+00:00",
     "shipped_sha": "e7352c96134623f1c2e418082f2aa0b9e9e298b8",
     "promoted_at": "2026-12-04T13:08:37.493816+00:00"
+  },
+  {
+    "id": "F-053",
+    "title": "Wire record-sdd-spec-review JSONL hook into spec-review Step 6",
+    "from_idea": "I-069",
+    "created_at": "2026-12-05T17:23:36.969573+00:00",
+    "claimed_by": "claude-a6c35399",
+    "status": "shipped",
+    "release_version": "1.25",
+    "claimed_at": "2026-12-05T17:23:39.884612+00:00",
+    "shipped_at": "2026-12-05T17:25:23.547649+00:00",
+    "shipped_sha": "e33cc4110fa389ae2555741e024d56d152d14fe1"
   }
 ]
