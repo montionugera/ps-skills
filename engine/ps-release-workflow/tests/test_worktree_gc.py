@@ -133,11 +133,11 @@ def test_non_allowlisted_ignored_file_is_kept(tmp_repo_with_release: Path, fixed
     nested_cache = wt / "packages" / "sub" / ".pytest_cache"
     nested_cache.mkdir(parents=True)
     (nested_cache / "cache.json").write_text("{}")
-    for rel in [".obsidian/workspace.json", ".adal/skills/graft/SKILL.md", "docs/spec.html"]:
+    for rel in [".obsidian/workspace.json", ".adal/skills/graft/SKILL.md", "docs/spec.html", ".vscode/settings.json"]:
         p = wt / rel
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text("generated")
-    (wt / ".gitignore").write_text(".env.local\nnode_modules/\n.pytest_cache/\n.obsidian/\n.adal/\ndocs/*.html\n")
+    (wt / ".gitignore").write_text(".env.local\nnode_modules/\n.pytest_cache/\n.obsidian/\n.adal/\n.vscode/\ndocs/*.html\n")
     subprocess.run(["git", "add", ".gitignore"], cwd=wt, check=True)
     subprocess.run(["git", "commit", "-m", "chore: gitignore"], cwd=wt, check=True)
     head_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=wt).decode().strip()

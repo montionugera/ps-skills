@@ -58,6 +58,7 @@ DEFAULT_ALLOWLIST = {
     "*.html",
     "*.tsbuildinfo",
     ".idea",
+    ".vscode",
     "target-agy",
     "builds",
     "studio-cache",
