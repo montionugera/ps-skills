@@ -5,6 +5,7 @@ import os
 import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 USAGE = "usage: psrw-gate-exec <label> -- <cmd...>"
@@ -47,14 +48,37 @@ def _parse_args(argv: list[str]) -> tuple[str | None, list[str]]:
     return before[0], cmd
 
 
+def _terminate_pgid(pgid: int, grace_seconds: float = 2.0) -> None:
+    try:
+        os.killpg(pgid, signal.SIGTERM)
+    except (ProcessLookupError, PermissionError, OSError):
+        return
+    deadline = time.monotonic() + grace_seconds
+    while time.monotonic() < deadline:
+        try:
+            os.killpg(pgid, 0)
+        except (ProcessLookupError, PermissionError, OSError):
+            return
+        time.sleep(0.05)
+    try:
+        os.killpg(pgid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError, OSError):
+        pass
+
+
 def _run_child(cmd: list[str]) -> int:
-    proc = subprocess.Popen(cmd)
+    proc = subprocess.Popen(cmd, start_new_session=True)
+    pgid = proc.pid
 
     def _forward(signum, _frame):
         if proc.poll() is None:
-            proc.send_signal(signum)
+            try:
+                os.killpg(pgid, signum)
+            except (ProcessLookupError, PermissionError, OSError):
+                proc.send_signal(signum)
 
     prev_term = signal.signal(signal.SIGTERM, _forward)
+    prev_int = signal.signal(signal.SIGINT, _forward)
     try:
         while True:
             try:
@@ -62,9 +86,14 @@ def _run_child(cmd: list[str]) -> int:
                 break
             except KeyboardInterrupt:
                 if proc.poll() is None:
-                    proc.send_signal(signal.SIGINT)
+                    try:
+                        os.killpg(pgid, signal.SIGINT)
+                    except (ProcessLookupError, PermissionError, OSError):
+                        proc.send_signal(signal.SIGINT)
     finally:
         signal.signal(signal.SIGTERM, prev_term)
+        signal.signal(signal.SIGINT, prev_int)
+        _terminate_pgid(pgid)
 
     return 128 + (-rc) if rc < 0 else rc
 

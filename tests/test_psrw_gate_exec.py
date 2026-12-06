@@ -184,3 +184,82 @@ def test_copied_binary_resolves_gate_lock_via_claude_home(tmp_path: Path) -> Non
     )
     assert res_empty.returncode == 0, res_empty.stderr
     assert res_empty.stdout.strip() == "fallback-ok"
+
+
+def test_reaps_lingering_background_daemons_in_child_process_group(tmp_path: Path) -> None:
+    import time
+
+    pid_file = tmp_path / "daemon.pid"
+    script = tmp_path / "spawn_orphan.sh"
+    script.write_text(
+        "#!/bin/sh\n"
+        f"{sys.executable} -c 'import time; time.sleep(60)' </dev/null >/dev/null 2>&1 &\n"
+        f"echo $! > {pid_file}\n"
+        "exit 0\n"
+    )
+    script.chmod(0o755)
+
+    res = subprocess.run(
+        [str(BIN), "pgid-reap", "--", str(script)],
+        env=_base_env(tmp_path / "locks", PSRW_GATE_SLOTS="1"),
+        capture_output=True,
+        text=True,
+    )
+    assert res.returncode == 0, res.stderr
+    daemon_pid = int(pid_file.read_text().strip())
+
+    # Background daemon must be dead right after psrw-gate-exec returns
+    alive = True
+    for _ in range(20):
+        try:
+            os.kill(daemon_pid, 0)
+        except ProcessLookupError:
+            alive = False
+            break
+        time.sleep(0.05)
+    assert not alive, f"leaked background daemon PID {daemon_pid} survived psrw-gate-exec exit"
+
+
+def test_sigterm_reaps_stubborn_child_process_group(tmp_path: Path) -> None:
+    import signal
+    import time
+
+    pid_file = tmp_path / "stubborn.pid"
+    script = tmp_path / "spawn_stubborn.py"
+    script.write_text(
+        "import os, signal, subprocess, sys, time\n"
+        "from pathlib import Path\n"
+        "child = subprocess.Popen([sys.executable, '-c', 'import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)'])\n"
+        f"Path({str(pid_file)!r}).write_text(str(child.pid))\n"
+        "time.sleep(60)\n"
+    )
+
+    proc = subprocess.Popen(
+        [str(BIN), "pgid-sigterm", "--", sys.executable, str(script)],
+        env=_base_env(tmp_path / "locks", PSRW_GATE_SLOTS="1"),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        for _ in range(60):
+            if pid_file.is_file() and pid_file.read_text().strip():
+                break
+            time.sleep(0.05)
+        assert pid_file.is_file(), "stubborn child never wrote pid"
+        child_pid = int(pid_file.read_text().strip())
+        proc.send_signal(signal.SIGTERM)
+        proc.wait(timeout=10)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+
+    alive = True
+    for _ in range(20):
+        try:
+            os.kill(child_pid, 0)
+        except ProcessLookupError:
+            alive = False
+            break
+        time.sleep(0.05)
+    assert not alive, f"stubborn SIGTERM-ignoring child PID {child_pid} survived SIGKILL teardown"
