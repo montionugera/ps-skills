@@ -73,6 +73,28 @@ def test_precheck_run_is_recorded(_isolate_home, tmp_path):
     assert (run["gate"], run["feature"], run["result"]) == ("gate1", "F-009-thing", "pass")
 
 
+
+def test_precheck_cache_hit_is_recorded_and_runs_get_sccache_env(_isolate_home, tmp_path, monkeypatch):
+    from scripts import ship_current_work_to_release as ship
+    tree = tmp_path / "F-010-thing"
+    (tree / "scripts").mkdir(parents=True)
+    sh = tree / "scripts" / "precheck.sh"
+    sh.write_text('#!/bin/sh\n[ "$RUSTC_WRAPPER" = /fake/sccache ]\n')
+    sh.chmod(0o755)
+    monkeypatch.delenv("RUSTC_WRAPPER", raising=False)
+    monkeypatch.setattr(ship, "apply_sccache_env", lambda env: {**env, "RUSTC_WRAPPER": "/fake/sccache"})
+    assert ship._run_precheck(tree) == 0
+
+    def hit(_tree, _precheck, _run, on_cache_hit=None):
+        on_cache_hit()
+        return 0
+    monkeypatch.setattr(ship.gate_cache, "run_cached", hit)
+    assert ship._run_precheck(tree, feature="F-010") == 0
+    runs = _lines(_isolate_home)
+    assert [(r["result"], r["feature"]) for r in runs] == [("pass", "F-010-thing"), ("cache_hit", "F-010")]
+    assert runs[1]["duration_s"] == 0.0
+
+
 def _cli(*args, env_log: Path):
     import os
     env = {**os.environ, "PSRW_GATE_TIMES": str(env_log)}

@@ -22,10 +22,10 @@ def main() -> int:
     if not runs:
         print(f"No gate runs recorded yet ({log_path()}).")
         return 0
-    print(f"{'start':<25} {'repo':<18} {'gate':<6} {'secs':>7}  {'result':<6} feature")
+    print(f"{'start':<25} {'repo':<18} {'gate':<6} {'secs':>7}  {'result':<9} feature")
     for r in runs:
         print(f"{r.get('start', '?'):<25} {str(r.get('repo', '?'))[:18]:<18} {r.get('gate', '?'):<6} "
-              f"{r.get('duration_s', 0):>7}  {r.get('result', '?'):<6} {r.get('feature', '?')}")
+              f"{r.get('duration_s', 0):>7}  {r.get('result', '?'):<9} {r.get('feature', '?')}")
     for gate in sorted({r.get("gate") for r in runs if r.get("gate")}):
         hits = sum(1 for r in runs if r.get("gate") == gate and r.get("result") == "cache_hit")
         secs = [float(r.get("duration_s", 0)) for r in runs if r.get("gate") == gate and r.get("result") != "cache_hit"]

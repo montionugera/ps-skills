@@ -16,5 +16,6 @@ def apply_sccache_env(env: dict[str, str] | None = None, *,
     binary = shutil.which("sccache", path=result.get("PATH")) if mounted else None
     if binary:
         result["RUSTC_WRAPPER"] = binary
-        result["SCCACHE_DIR"] = str(cache_root / "sccache")
+        if not result.get("SCCACHE_DIR"):
+            result["SCCACHE_DIR"] = str(cache_root / "sccache")
     return result

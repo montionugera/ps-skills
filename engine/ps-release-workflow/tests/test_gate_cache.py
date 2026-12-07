@@ -577,6 +577,8 @@ def test_sccache_env_injects_when_mounted_and_installed(tmp_path, sccache_bin):
     d, exe = sccache_bin
     out = apply_sccache_env({"PATH": str(d)}, cache_root=tmp_path)
     assert out["RUSTC_WRAPPER"] == str(exe) and out["SCCACHE_DIR"] == str(tmp_path / "sccache")
+    kept = apply_sccache_env({"PATH": str(d), "SCCACHE_DIR": "/custom"}, cache_root=tmp_path)
+    assert kept["RUSTC_WRAPPER"] == str(exe) and kept["SCCACHE_DIR"] == "/custom"
 
 
 def test_sccache_env_noops(tmp_path, sccache_bin):
