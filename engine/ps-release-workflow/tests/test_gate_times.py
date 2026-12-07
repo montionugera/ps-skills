@@ -73,6 +73,28 @@ def test_precheck_run_is_recorded(_isolate_home, tmp_path):
     assert (run["gate"], run["feature"], run["result"]) == ("gate1", "F-009-thing", "pass")
 
 
+
+def test_precheck_cache_hit_is_recorded_and_runs_get_sccache_env(_isolate_home, tmp_path, monkeypatch):
+    from scripts import ship_current_work_to_release as ship
+    tree = tmp_path / "F-010-thing"
+    (tree / "scripts").mkdir(parents=True)
+    sh = tree / "scripts" / "precheck.sh"
+    sh.write_text('#!/bin/sh\n[ "$RUSTC_WRAPPER" = /fake/sccache ]\n')
+    sh.chmod(0o755)
+    monkeypatch.delenv("RUSTC_WRAPPER", raising=False)
+    monkeypatch.setattr(ship, "apply_sccache_env", lambda env: {**env, "RUSTC_WRAPPER": "/fake/sccache"})
+    assert ship._run_precheck(tree) == 0
+
+    def hit(_tree, _precheck, _run, on_cache_hit=None):
+        on_cache_hit()
+        return 0
+    monkeypatch.setattr(ship.gate_cache, "run_cached", hit)
+    assert ship._run_precheck(tree, feature="F-010") == 0
+    runs = _lines(_isolate_home)
+    assert [(r["result"], r["feature"]) for r in runs] == [("pass", "F-010-thing"), ("cache_hit", "F-010")]
+    assert runs[1]["duration_s"] == 0.0
+
+
 def _cli(*args, env_log: Path):
     import os
     env = {**os.environ, "PSRW_GATE_TIMES": str(env_log)}
@@ -107,3 +129,30 @@ def test_unreadable_log_warns_instead_of_looking_empty(tmp_path, monkeypatch, ca
     assert gate_times.last_runs(5) == []
     assert "cannot read gate timing log" in capsys.readouterr().err
 
+
+
+def test_record_cache_hit_writes_a_zero_second_cache_hit_line(_isolate_home, tmp_repo):
+    gate_times.record_cache_hit("gate1", tmp_repo, feature="F-001")
+    (run,) = _lines(_isolate_home)
+    assert set(run) == FIELDS
+    assert (run["gate"], run["feature"], run["result"], run["duration_s"]) == ("gate1", "F-001", "cache_hit", 0.0)
+    assert gate_times.last_runs(1) == [run]
+
+
+def test_unwritable_log_never_fails_a_cache_hit(tmp_path, monkeypatch, capsys):
+    blocker = tmp_path / "file"
+    blocker.write_text("")
+    monkeypatch.setenv("PSRW_GATE_TIMES", str(blocker / "sub" / "gate-times.jsonl"))
+    gate_times.record_cache_hit("gate1", tmp_path)
+    assert "gate timing not recorded" in capsys.readouterr().err
+
+
+def test_cli_excludes_cache_hits_from_mean_and_max_and_counts_them(tmp_path):
+    log = tmp_path / "t.jsonl"
+    rows = [{"repo": "r", "gate": "gate1", "feature": "F", "start": "s", "duration_s": d, "result": res}
+            for d, res in [(10.0, "pass"), (20.0, "pass"), (0.0, "cache_hit"), (0.0, "cache_hit")]]
+    rows.append({"repo": "r", "gate": "gate2", "feature": "F", "start": "s", "duration_s": 0.0, "result": "cache_hit"})
+    log.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    out = _cli(env_log=log).stdout
+    assert "gate1: 2 run(s), mean 15.0s, max 20.0s, 2 cache hit(s)" in out
+    assert "gate2: 0 run(s), 1 cache hit(s)" in out

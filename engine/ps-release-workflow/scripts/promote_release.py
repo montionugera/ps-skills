@@ -24,6 +24,7 @@ from lib.epic import (
 )
 from lib.epic_gate import run_and_record
 from lib import gate_times
+from lib.sccache_env import apply_sccache_env
 from lib.gate_lock import gate_slot
 from lib.git_ops import (
     GitError, _run as git_run, commit_paths,
@@ -617,7 +618,7 @@ def _promote_release(
         if integ.exists():
             with gate_slot(f"gate2 {gate2_root.name}"):
                 rc = gate_times.timed(
-                    "gate2", gate2_root, lambda: subprocess.run([str(integ)], cwd=gate2_root).returncode,
+                    "gate2", gate2_root, lambda: subprocess.run([str(integ)], cwd=gate2_root, env=apply_sccache_env()).returncode,
                     feature=f"release/{version}")
             if rc != 0:
                 raise Gate2FailedError(f"Gate 2 ({integ}) failed for release/{version}")

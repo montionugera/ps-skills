@@ -263,3 +263,69 @@ def test_sigterm_reaps_stubborn_child_process_group(tmp_path: Path) -> None:
             break
         time.sleep(0.05)
     assert not alive, f"stubborn SIGTERM-ignoring child PID {child_pid} survived SIGKILL teardown"
+
+
+def _load_module():
+    from importlib.machinery import SourceFileLoader
+
+    return SourceFileLoader("psrw_gate_exec", str(BIN)).load_module()
+
+
+def _sccache_env(monkeypatch, tmp_path: Path, *, root: bool, fake: bool, opt_out: bool = False):
+    mod = _load_module()
+    mod._load_gate_slot()
+    from lib import sccache_env
+
+    cache_root = tmp_path / "cache"
+    if root:
+        cache_root.mkdir()
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    fake_path = bindir / "sccache"
+    if fake:
+        fake_path.write_text("#!/bin/sh\n")
+        fake_path.chmod(0o755)
+    monkeypatch.setenv("PATH", str(bindir))
+    monkeypatch.delenv("RUSTC_WRAPPER", raising=False)
+    monkeypatch.delenv("SCCACHE_DIR", raising=False)
+    if opt_out:
+        monkeypatch.setenv("PSRW_NO_SCCACHE", "1")
+    else:
+        monkeypatch.delenv("PSRW_NO_SCCACHE", raising=False)
+    monkeypatch.setattr(
+        sccache_env.apply_sccache_env, "__kwdefaults__", {"cache_root": cache_root}
+    )
+    return mod._child_env(), cache_root, fake_path
+
+
+def test_child_env_injects_sccache_when_available(tmp_path: Path, monkeypatch) -> None:
+    env, cache_root, fake_path = _sccache_env(monkeypatch, tmp_path, root=True, fake=True)
+    assert env["RUSTC_WRAPPER"] == str(fake_path)
+    assert env["SCCACHE_DIR"] == str(cache_root / "sccache")
+
+
+def test_child_env_clean_when_cache_root_missing(tmp_path: Path, monkeypatch) -> None:
+    env, _, _ = _sccache_env(monkeypatch, tmp_path, root=False, fake=True)
+    assert "RUSTC_WRAPPER" not in env and "SCCACHE_DIR" not in env
+
+
+def test_child_env_clean_when_sccache_absent(tmp_path: Path, monkeypatch) -> None:
+    env, _, _ = _sccache_env(monkeypatch, tmp_path, root=True, fake=False)
+    assert "RUSTC_WRAPPER" not in env and "SCCACHE_DIR" not in env
+
+
+def test_child_env_clean_when_opted_out(tmp_path: Path, monkeypatch) -> None:
+    env, _, _ = _sccache_env(monkeypatch, tmp_path, root=True, fake=True, opt_out=True)
+    assert "RUSTC_WRAPPER" not in env and "SCCACHE_DIR" not in env
+
+
+def test_binary_opt_out_leaves_child_env_clean(tmp_path: Path) -> None:
+    env = _base_env(tmp_path / "locks", PSRW_NO_SCCACHE="1", PSRW_GATE_SLOTS="1")
+    env.pop("RUSTC_WRAPPER", None)
+    res = subprocess.run(
+        [str(BIN), "unit-nosccache", "--", sys.executable, "-c",
+         "import os; print(os.environ.get('RUSTC_WRAPPER',''))"],
+        env=env, capture_output=True, text=True,
+    )
+    assert res.returncode == 0, res.stderr
+    assert res.stdout.strip() == ""
