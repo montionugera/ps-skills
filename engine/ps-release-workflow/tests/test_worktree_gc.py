@@ -221,6 +221,133 @@ def test_s5_allowlists_ide_build_and_cache_dirs(tmp_repo_with_release: Path, fix
     assert reason == "S5: non-allowlisted ignored file present: notes.txt"
 
 
+def _prepare_shipped_worktree(repo: Path, owner: str, title: str, gitignore: str) -> Path:
+    new_release(repo, version="1.1")
+    idea = new_idea(repo, title=title)
+    feat = promote_idea_to_refined(repo, idea["id"], allow_empty_spec=True)
+    wt = Path(claim_feature(repo, feat["id"], owner=owner)["worktree"])
+    (wt / ".gitignore").write_text(gitignore)
+    subprocess.run(["git", "rm", "-q", "-r", "--cached", "--ignore-unmatch", ".claude/state"], cwd=wt, check=True)
+    shutil.rmtree(wt / ".claude" / "state", ignore_errors=True)
+    subprocess.run(["git", "add", ".gitignore"], cwd=wt, check=True)
+    subprocess.run(["git", "commit", "-qm", "chore: gitignore"], cwd=wt, check=True)
+    head_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=wt).decode().strip()
+    cat_path = repo / ".claude" / "worktrees" / "_release" / ".claude" / "refined_backlog" / "_catalog.json"
+    entries = json.loads(cat_path.read_text())
+    for e in entries:
+        if e["id"] == feat["id"]:
+            e["status"] = "shipped"
+            e["shipped_sha"] = head_sha
+    cat_path.write_text(json.dumps(entries, indent=2))
+    return wt
+
+
+def test_s5_allowlists_claude_state_and_empty_ignored_dirs_only(tmp_repo_with_release: Path, fixed_owner: str):
+    """S5: root-anchored .claude/state/ and empty real ignored dir trees pass;
+    unrelated state dirs, nested .claude/state, prefix collisions, hidden files,
+    non-ASCII/space paths, and symlinks fail closed."""
+    wt = _prepare_shipped_worktree(
+        tmp_repo_with_release,
+        fixed_owner,
+        "S5 claude state and empty dir",
+        (
+            ".claude/state\n"
+            ".claude/state-backup/\n"
+            ".claude/settings.local.json\n"
+            "state/\n"
+            "sub/.claude/state/\n"
+            "empty-ignored/\n"
+            "dir with space/\n"
+            "โน้ต.txt\n"
+        ),
+    )
+
+    # 1. Empty .claude/state/ passes S5
+    (wt / ".claude" / "state").mkdir(parents=True, exist_ok=True)
+    ok, reason = removable(tmp_repo_with_release, wt, skip_liveness=True)
+    assert ok, reason
+
+    # 2. Files inside root .claude/state/ pass S5
+    (wt / ".claude" / "state" / "runtime-perf-report.json").write_text('{"ok": true}\n')
+    (wt / ".claude" / "state" / "wave-ledger.json").write_text("{}\n")
+    ok, reason = removable(tmp_repo_with_release, wt, skip_liveness=True)
+    assert ok, reason
+
+    # 3. Nested empty real ignored dir tree passes S5
+    (wt / "empty-ignored" / "nested").mkdir(parents=True)
+    ok, reason = removable(tmp_repo_with_release, wt, skip_liveness=True)
+    assert ok, reason
+
+    # 4. Empty ignored dir containing a hidden file MUST fail S5
+    (wt / "empty-ignored" / "nested" / ".env").write_text("SECRET=1\n")
+    ok, reason = removable(tmp_repo_with_release, wt, skip_liveness=True)
+    assert not ok and "S5: non-allowlisted ignored file present" in reason
+    (wt / "empty-ignored" / "nested" / ".env").unlink()
+
+    # 5. Unrelated state/ dir MUST fail S5
+    (wt / "state").mkdir()
+    (wt / "state" / "important.db").write_text("data")
+    ok, reason = removable(tmp_repo_with_release, wt, skip_liveness=True)
+    assert not ok and reason == "S5: non-allowlisted ignored file present: state/"
+    shutil.rmtree(wt / "state")
+
+    # 6. Non-root sub/.claude/state/ MUST fail S5
+    (wt / "sub" / ".claude" / "state").mkdir(parents=True)
+    (wt / "sub" / ".claude" / "state" / "secret.txt").write_text("secret")
+    ok, reason = removable(tmp_repo_with_release, wt, skip_liveness=True)
+    assert not ok and "sub/.claude/state/" in reason
+    shutil.rmtree(wt / "sub")
+
+    # 7. Prefix collision .claude/state-backup/ MUST fail S5
+    (wt / ".claude" / "state-backup").mkdir(parents=True)
+    (wt / ".claude" / "state-backup" / "foo.txt").write_text("keep")
+    ok, reason = removable(tmp_repo_with_release, wt, skip_liveness=True)
+    assert not ok and ".claude/state-backup/" in reason
+    shutil.rmtree(wt / ".claude" / "state-backup")
+
+    # 8. Sibling ignored file .claude/settings.local.json MUST fail S5
+    (wt / ".claude" / "settings.local.json").write_text("{}")
+    ok, reason = removable(tmp_repo_with_release, wt, skip_liveness=True)
+    assert not ok and ".claude/settings.local.json" in reason
+    (wt / ".claude" / "settings.local.json").unlink()
+
+    # 9. Symlink inside .claude/state/ pointing to main repo state MUST fail S5
+    main_claims = tmp_repo_with_release / ".claude" / "state" / "claims.json"
+    (wt / ".claude" / "state" / "claims.json").symlink_to(main_claims)
+    ok, reason = removable(tmp_repo_with_release, wt, skip_liveness=True)
+    assert not ok and ".claude/state/" in reason
+    (wt / ".claude" / "state" / "claims.json").unlink()
+
+    # 10. .claude/state itself as a symlink to main/.claude/state MUST fail S5
+    shutil.rmtree(wt / ".claude" / "state")
+    (wt / ".claude" / "state").symlink_to(tmp_repo_with_release / ".claude" / "state")
+    ok, reason = removable(tmp_repo_with_release, wt, skip_liveness=True)
+    assert not ok and ".claude/state" in reason
+    (wt / ".claude" / "state").unlink()
+
+    # 11. Symlink inside empty-ignored dir MUST fail S5
+    (wt / "empty-ignored" / "link").symlink_to(tmp_repo_with_release)
+    ok, reason = removable(tmp_repo_with_release, wt, skip_liveness=True)
+    assert not ok and "empty-ignored/" in reason
+    (wt / "empty-ignored" / "link").unlink()
+
+    # 12. Space-containing & non-ASCII ignored paths are reported unquoted via -z and fail S5
+    (wt / "dir with space").mkdir()
+    (wt / "dir with space" / "keep.txt").write_text("x")
+    ok, reason = removable(tmp_repo_with_release, wt, skip_liveness=True)
+    assert not ok and reason == "S5: non-allowlisted ignored file present: dir with space/"
+    shutil.rmtree(wt / "dir with space")
+
+    (wt / "โน้ต.txt").write_text("thai note")
+    ok, reason = removable(tmp_repo_with_release, wt, skip_liveness=True)
+    assert not ok and reason == "S5: non-allowlisted ignored file present: โน้ต.txt"
+    (wt / "โน้ต.txt").unlink()
+
+    # Clean again -> removable
+    ok, reason = removable(tmp_repo_with_release, wt, skip_liveness=True)
+    assert ok, reason
+
+
 def _fake_lsof(monkeypatch, stdout: str = "", returncode: int = 0, exc: Exception | None = None):
     def fake_run(cmd, **kwargs):
         assert cmd[0] == "lsof"

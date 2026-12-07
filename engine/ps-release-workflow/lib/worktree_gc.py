@@ -62,10 +62,129 @@ DEFAULT_ALLOWLIST = {
     "target-agy",
     "builds",
     "studio-cache",
+    ".claude/state",
 }
 
 L1_REASON = "L1: an active process has its current working directory inside worktree"
 L2_REASON = "L2: an active container mounts this worktree"
+
+
+def _contained_non_symlink_path(wt: Path, rel_path: str) -> Optional[Path]:
+    """Resolve `wt / rel_path` only if every component from `wt` down is not a symlink
+    and stays inside `wt`. Fails closed (returns None) on traversal, symlink, or OSError."""
+    norm_rel = rel_path.rstrip("/")
+    if not norm_rel or norm_rel.startswith("/"):
+        return None
+    parts = Path(norm_rel).parts
+    if not parts or any(p in ("", ".", "..") for p in parts):
+        return None
+    try:
+        wt_resolved = wt.resolve()
+        cur = wt
+        for part in parts:
+            cur = cur / part
+            if cur.is_symlink():
+                return None
+            if not cur.resolve().is_relative_to(wt_resolved):
+                return None
+        return cur
+    except OSError:
+        return None
+
+
+def _tree_has_symlink(path: Path) -> bool:
+    """Fail closed (return True) if `path` or any descendant is a symlink or unreadable."""
+    try:
+        if path.is_symlink():
+            return True
+        if not path.is_dir():
+            return False
+        with os.scandir(path) as it:
+            for entry in it:
+                if entry.is_symlink():
+                    return True
+                if entry.is_dir(follow_symlinks=False) and _tree_has_symlink(Path(entry.path)):
+                    return True
+        return False
+    except OSError:
+        return True
+
+
+def _is_empty_dir_tree(path: Path, wt_resolved: Path) -> bool:
+    """Return True only if `path` is a real non-symlink dir inside `wt_resolved`
+    containing zero files, zero symlinks, and zero special entries recursively."""
+    try:
+        if path.is_symlink() or not path.is_dir():
+            return False
+        if not path.resolve().is_relative_to(wt_resolved):
+            return False
+        with os.scandir(path) as it:
+            for entry in it:
+                if entry.is_symlink() or not entry.is_dir(follow_symlinks=False):
+                    return False
+                if not _is_empty_dir_tree(Path(entry.path), wt_resolved):
+                    return False
+        return True
+    except OSError:
+        return False
+
+
+def list_ignored_entries(wt: Path) -> list[str]:
+    """Return repo-relative paths reported as ignored (`!! `) via `git status --porcelain -z`."""
+    cp = git_run(wt, "status", "--porcelain", "-z", "--ignored=matching", check=False)
+    if cp.returncode != 0:
+        raise GitError(cp.stderr.strip() or f"git status exited {cp.returncode}")
+    records = cp.stdout.split("\0")
+    ignored: list[str] = []
+    i = 0
+    while i < len(records):
+        rec = records[i]
+        i += 1
+        if not rec:
+            continue
+        status = rec[:2]
+        if rec.startswith("!! "):
+            ignored.append(rec[3:])
+        elif "R" in status or "C" in status:
+            i += 1
+    return ignored
+
+
+def is_ignored_entry_allowlisted(
+    wt: Path, rel_path: str, allowlist: set[str] | frozenset[str] = DEFAULT_ALLOWLIST
+) -> bool:
+    """Return True if git-ignored `rel_path` in `wt` is safe to discard (S5)."""
+    norm_rel = rel_path.rstrip("/")
+    if not norm_rel or norm_rel.startswith("/"):
+        return False
+    parts = Path(norm_rel).parts
+    if not parts or any(p in ("", ".", "..") for p in parts):
+        return False
+
+    for pattern in allowlist:
+        if "/" in pattern:
+            norm_pat = pattern.strip("/")
+            if not norm_pat:
+                continue
+            if norm_rel == norm_pat or norm_rel.startswith(norm_pat + "/"):
+                target = _contained_non_symlink_path(wt, norm_rel)
+                if target is not None and not _tree_has_symlink(target):
+                    return True
+        else:
+            if any(part == pattern or fnmatch.fnmatch(part, pattern) for part in parts):
+                return True
+            if fnmatch.fnmatch(norm_rel, pattern):
+                return True
+
+    if rel_path.endswith("/"):
+        target = _contained_non_symlink_path(wt, norm_rel)
+        if target is not None:
+            try:
+                if _is_empty_dir_tree(target, wt.resolve()):
+                    return True
+            except OSError:
+                return False
+    return False
 
 
 def gc_lock_key(repo: Path, wt: Path) -> Path:
@@ -376,22 +495,9 @@ def removable(
 
     # S5: Ignored files regenerable
     try:
-        cp_ignored = git_run(wt, "status", "--porcelain", "--ignored=matching", check=False)
-        for line in cp_ignored.stdout.splitlines():
-            line = line.strip()
-            if line.startswith("!! "):
-                rel_path = line[3:].strip()
-                path_parts = Path(rel_path.rstrip("/")).parts
-                matched = False
-                for part in path_parts:
-                    for pattern in effective_allowlist:
-                        if part == pattern or fnmatch.fnmatch(part, pattern):
-                            matched = True
-                            break
-                    if matched:
-                        break
-                if not matched and not any(fnmatch.fnmatch(rel_path, pat) for pat in effective_allowlist):
-                    return False, f"S5: non-allowlisted ignored file present: {rel_path}"
+        for rel_path in list_ignored_entries(wt):
+            if not is_ignored_entry_allowlisted(wt, rel_path, effective_allowlist):
+                return False, f"S5: non-allowlisted ignored file present: {rel_path}"
     except Exception as e:
         return False, f"S5: error checking ignored files: {e}"
 
