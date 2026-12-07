@@ -29,6 +29,14 @@ def _load_gate_slot():
     )
 
 
+def _child_env() -> dict[str, str]:
+    try:
+        from lib.sccache_env import apply_sccache_env
+    except ImportError:
+        return dict(os.environ)
+    return apply_sccache_env()
+
+
 def _parse_args(argv: list[str]) -> tuple[str | None, list[str]]:
     if "--" not in argv:
         if any(a in ("-h", "--help") for a in argv):
@@ -66,8 +74,8 @@ def _terminate_pgid(pgid: int, grace_seconds: float = 2.0) -> None:
         pass
 
 
-def _run_child(cmd: list[str]) -> int:
-    proc = subprocess.Popen(cmd, start_new_session=True)
+def _run_child(cmd: list[str], env: dict[str, str] | None = None) -> int:
+    proc = subprocess.Popen(cmd, start_new_session=True, env=env)
     pgid = proc.pid
 
     def _forward(signum, _frame):
@@ -119,7 +127,7 @@ def main(argv: list[str]) -> int:
     try:
         with gate_slot(label):
             try:
-                return _run_child(cmd)
+                return _run_child(cmd, _child_env())
             except FileNotFoundError:
                 print(f"ERROR: command not found: {cmd[0]}", file=sys.stderr)
                 return 127
