@@ -1,6 +1,5 @@
 """Reconcile stale claims.json entries and duplicate F-NNN worktrees."""
 from datetime import datetime, timezone
-import fnmatch
 import json
 from pathlib import Path
 import re
@@ -15,6 +14,8 @@ from lib.worktree_gc import (
     DEFAULT_ALLOWLIST,
     get_worktree_gitdir,
     has_running_process_in,
+    is_ignored_entry_allowlisted,
+    list_ignored_entries,
 )
 
 FEATURE_PREFIX_RE = re.compile(r"^(F-\d+)(?:-|$)")
@@ -226,21 +227,12 @@ def _check_duplicate_pruneable(
     if status_cp.returncode != 0 or status_cp.stdout.strip():
         return False, "uncommitted changes"
 
-    ignored_cp = git_run(dup, "status", "--porcelain", "--ignored=matching", check=False)
-    if ignored_cp.returncode != 0:
+    try:
+        for rel_path in list_ignored_entries(dup):
+            if not is_ignored_entry_allowlisted(dup, rel_path, DEFAULT_ALLOWLIST):
+                return False, f"non-allowlisted ignored file present: {rel_path}"
+    except GitError:
         return False, "error checking ignored files"
-    for line in ignored_cp.stdout.splitlines():
-        if not line.startswith("!! "):
-            continue
-        rel_path = line[3:].strip()
-        parts = Path(rel_path.rstrip("/")).parts
-        allowlisted = any(
-            part == pat or fnmatch.fnmatch(part, pat)
-            for part in parts
-            for pat in DEFAULT_ALLOWLIST
-        ) or any(fnmatch.fnmatch(rel_path, pat) for pat in DEFAULT_ALLOWLIST)
-        if not allowlisted:
-            return False, f"non-allowlisted ignored file present: {rel_path}"
 
     head_cp = git_run(dup, "rev-parse", "HEAD", check=False)
     if head_cp.returncode != 0 or not head_cp.stdout.strip():

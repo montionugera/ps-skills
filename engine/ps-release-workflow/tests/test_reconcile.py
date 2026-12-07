@@ -337,3 +337,32 @@ def test_claim_keeps_duplicate_worktree_with_non_allowlisted_ignored_file_and_wa
     err = capsys.readouterr().err
     assert keep_dup.name in err
     assert ".env.local" in err
+
+
+def test_claim_reconcile_prunes_claude_state_and_empty_dir_but_keeps_symlinked_state(
+    tmp_repo_with_release: Path, fixed_owner: str, capsys
+) -> None:
+    repo = tmp_repo_with_release
+    (repo / ".gitignore").write_text(".claude/state\nempty-ignored/\n")
+    subprocess.run(["git", "rm", "-q", "-r", "--cached", "--ignore-unmatch", ".claude/state"], cwd=repo, check=True)
+    subprocess.run(["git", "add", ".gitignore"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "--no-verify", "-m", "add gitignore"], cwd=repo, check=True, capture_output=True)
+
+    feats = _setup_features(repo, ["Alpha", "Beta"])
+    claim_feature(repo, feats[0]["id"], owner=fixed_owner)
+
+    prune_dup = _add_duplicate_worktree(repo, f"{feats[0]['id']}-state-dup", "dup/state", base="main")
+    (prune_dup / ".claude" / "state").mkdir(parents=True, exist_ok=True)
+    (prune_dup / ".claude" / "state" / "runtime-perf-report.json").write_text("{}\n")
+    (prune_dup / "empty-ignored").mkdir()
+
+    symlink_dup = _add_duplicate_worktree(repo, f"{feats[0]['id']}-symlink-dup", "dup/symlink", base="main")
+    (symlink_dup / ".claude").mkdir(parents=True, exist_ok=True)
+    (symlink_dup / ".claude" / "state").symlink_to(repo / ".claude" / "state")
+
+    claim_feature(repo, feats[1]["id"], owner=fixed_owner)
+
+    assert not prune_dup.exists(), "duplicate with real .claude/state and empty ignored dir may be pruned"
+    assert symlink_dup.is_dir(), "duplicate with symlinked .claude/state must NOT be deleted"
+    err = capsys.readouterr().err
+    assert "non-allowlisted ignored file present: .claude/state" in err
