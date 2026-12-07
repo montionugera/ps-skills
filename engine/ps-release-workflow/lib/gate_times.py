@@ -35,21 +35,29 @@ def timed(gate: str, tree: Path, run, *, feature: str | None = None) -> int:
         return rc
     finally:
         duration = round(time.monotonic() - t0, 1)
-        try:
-            entry = {
-                "repo": _repo_name(tree),
-                "gate": gate,
-                "feature": feature or Path(tree).name,
-                "start": start.isoformat(timespec="seconds"),
-                "duration_s": duration,
-                "result": result,
-            }
-            path = log_path()
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with path.open("a", encoding="utf-8") as f:
-                f.write(json.dumps(entry) + "\n")
-        except OSError as e:
-            print(f"⚠️  gate timing not recorded ({e})", file=sys.stderr)
+        _append(gate, tree, feature, start, duration, result)
+
+
+def record_cache_hit(gate: str, tree: Path, *, feature: str | None = None) -> None:
+    _append(gate, tree, feature, datetime.now(timezone.utc), 0.0, "cache_hit")
+
+
+def _append(gate: str, tree: Path, feature: str | None, start: datetime, duration: float, result: str) -> None:
+    try:
+        entry = {
+            "repo": _repo_name(tree),
+            "gate": gate,
+            "feature": feature or Path(tree).name,
+            "start": start.isoformat(timespec="seconds"),
+            "duration_s": duration,
+            "result": result,
+        }
+        path = log_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(entry) + "\n")
+    except OSError as e:
+        print(f"⚠️  gate timing not recorded ({e})", file=sys.stderr)
 
 
 def last_runs(n: int) -> list[dict]:

@@ -226,7 +226,8 @@ def _forget(path: Path, key: str) -> None:
         _mutate(path, lambda entries: {k: v for k, v in entries.items() if k != key})
 
 
-def run_cached(tree: Path, precheck: Path, run: Callable[[], int]) -> int:
+def run_cached(tree: Path, precheck: Path, run: Callable[[], int],
+               on_cache_hit: Callable[[], None] | None = None) -> int:
     """Run the gate via `run()` unless a fresh PASS record for this tree exists.
 
     Returns the gate's exit code (0 on a HIT). Exceptions from `run()` propagate
@@ -257,6 +258,11 @@ def run_cached(tree: Path, precheck: Path, run: Callable[[], int]) -> int:
             age = _now() - _ts(rec)  # type: ignore[arg-type]
             if 0 <= age <= cfg.ttl_seconds:
                 print(f"gate cache HIT (tree {tsha[:8]}, passed {_fmt_age(age)} ago) — skipping precheck")
+                if on_cache_hit:
+                    try:
+                        on_cache_hit()
+                    except Exception as e:  # telemetry must never change the verdict
+                        print(f"gate cache: on_cache_hit failed ({e}) — ignored", file=sys.stderr)
                 return 0
 
     rc = run()

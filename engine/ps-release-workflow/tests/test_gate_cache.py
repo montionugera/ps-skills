@@ -540,3 +540,59 @@ def test_concurrent_writers_both_survive(gate: Gate, clock):
     [t.join() for t in ts]
     assert not errs
     assert set(gate.records()) == {f"k{i}" for i in range(8)}
+
+
+# ── on_cache_hit callback and sccache env ──────────────────────────────────────
+
+
+def test_on_cache_hit_fires_only_on_hit(gate: Gate, clock):
+    calls = []
+    run = lambda: ship.gate_cache.run_cached(
+        gate.repo, gate.repo / "scripts/precheck.sh", lambda: 0, on_cache_hit=lambda: calls.append(1))
+    assert run() == 0 and calls == []
+    assert run() == 0 and calls == [1]
+
+
+def test_raising_on_cache_hit_keeps_the_verdict(gate: Gate, clock, capsys):
+    def boom():
+        raise RuntimeError("x")
+    pre = gate.repo / "scripts/precheck.sh"
+    gate_cache.run_cached(gate.repo, pre, lambda: 0)
+    assert gate_cache.run_cached(gate.repo, pre, lambda: 0, on_cache_hit=boom) == 0
+    assert "on_cache_hit failed" in capsys.readouterr().err
+
+
+@pytest.fixture
+def sccache_bin(tmp_path):
+    d = tmp_path / "bin"
+    d.mkdir()
+    exe = d / "sccache"
+    exe.write_text("#!/bin/sh\n")
+    exe.chmod(0o755)
+    return d, exe
+
+
+def test_sccache_env_injects_when_mounted_and_installed(tmp_path, sccache_bin):
+    from lib.sccache_env import apply_sccache_env
+    d, exe = sccache_bin
+    out = apply_sccache_env({"PATH": str(d)}, cache_root=tmp_path)
+    assert out["RUSTC_WRAPPER"] == str(exe) and out["SCCACHE_DIR"] == str(tmp_path / "sccache")
+
+
+def test_sccache_env_noops(tmp_path, sccache_bin):
+    from lib.sccache_env import apply_sccache_env
+    d, _ = sccache_bin
+    base = {"PATH": str(d)}
+    assert apply_sccache_env(base, cache_root=tmp_path / "unmounted") == base
+    assert apply_sccache_env({"PATH": str(tmp_path / "empty")}, cache_root=tmp_path) == {"PATH": str(tmp_path / "empty")}
+    preset = {"PATH": str(d), "RUSTC_WRAPPER": "other"}
+    assert apply_sccache_env(preset, cache_root=tmp_path) == preset
+    optout = {"PATH": str(d), "PSRW_NO_SCCACHE": "1"}
+    assert apply_sccache_env(optout, cache_root=tmp_path) == optout
+
+
+def test_sccache_env_never_mutates_the_callers_dict(tmp_path, sccache_bin):
+    from lib.sccache_env import apply_sccache_env
+    base = {"PATH": str(sccache_bin[0])}
+    apply_sccache_env(base, cache_root=tmp_path)
+    assert base == {"PATH": str(sccache_bin[0])}

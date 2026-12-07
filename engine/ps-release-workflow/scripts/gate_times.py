@@ -27,8 +27,14 @@ def main() -> int:
         print(f"{r.get('start', '?'):<25} {str(r.get('repo', '?'))[:18]:<18} {r.get('gate', '?'):<6} "
               f"{r.get('duration_s', 0):>7}  {r.get('result', '?'):<6} {r.get('feature', '?')}")
     for gate in sorted({r.get("gate") for r in runs if r.get("gate")}):
-        secs = [float(r.get("duration_s", 0)) for r in runs if r.get("gate") == gate]
-        print(f"{gate}: {len(secs)} run(s), mean {sum(secs) / len(secs):.1f}s, max {max(secs):.1f}s")
+        hits = sum(1 for r in runs if r.get("gate") == gate and r.get("result") == "cache_hit")
+        secs = [float(r.get("duration_s", 0)) for r in runs if r.get("gate") == gate and r.get("result") != "cache_hit"]
+        parts = [f"{len(secs)} run(s)"]
+        if secs:
+            parts += [f"mean {sum(secs) / len(secs):.1f}s", f"max {max(secs):.1f}s"]
+        if hits:
+            parts.append(f"{hits} cache hit(s)")
+        print(f"{gate}: {', '.join(parts)}")
     return 0
 
 

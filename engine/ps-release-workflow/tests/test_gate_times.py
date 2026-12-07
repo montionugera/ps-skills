@@ -107,3 +107,30 @@ def test_unreadable_log_warns_instead_of_looking_empty(tmp_path, monkeypatch, ca
     assert gate_times.last_runs(5) == []
     assert "cannot read gate timing log" in capsys.readouterr().err
 
+
+
+def test_record_cache_hit_writes_a_zero_second_cache_hit_line(_isolate_home, tmp_repo):
+    gate_times.record_cache_hit("gate1", tmp_repo, feature="F-001")
+    (run,) = _lines(_isolate_home)
+    assert set(run) == FIELDS
+    assert (run["gate"], run["feature"], run["result"], run["duration_s"]) == ("gate1", "F-001", "cache_hit", 0.0)
+    assert gate_times.last_runs(1) == [run]
+
+
+def test_unwritable_log_never_fails_a_cache_hit(tmp_path, monkeypatch, capsys):
+    blocker = tmp_path / "file"
+    blocker.write_text("")
+    monkeypatch.setenv("PSRW_GATE_TIMES", str(blocker / "sub" / "gate-times.jsonl"))
+    gate_times.record_cache_hit("gate1", tmp_path)
+    assert "gate timing not recorded" in capsys.readouterr().err
+
+
+def test_cli_excludes_cache_hits_from_mean_and_max_and_counts_them(tmp_path):
+    log = tmp_path / "t.jsonl"
+    rows = [{"repo": "r", "gate": "gate1", "feature": "F", "start": "s", "duration_s": d, "result": res}
+            for d, res in [(10.0, "pass"), (20.0, "pass"), (0.0, "cache_hit"), (0.0, "cache_hit")]]
+    rows.append({"repo": "r", "gate": "gate2", "feature": "F", "start": "s", "duration_s": 0.0, "result": "cache_hit"})
+    log.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    out = _cli(env_log=log).stdout
+    assert "gate1: 2 run(s), mean 15.0s, max 20.0s, 2 cache hit(s)" in out
+    assert "gate2: 0 run(s), 1 cache hit(s)" in out

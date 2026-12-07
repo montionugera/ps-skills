@@ -28,6 +28,7 @@ from lib.design_gate import check_design_artifacts, ui_files_changed
 from lib import gate_cache
 from lib.git_ops import GitError, _run as git_run, branch_exists, commit_paths, is_dirty
 from lib import gate_times
+from lib.sccache_env import apply_sccache_env
 from lib.gate_lock import gate_slot
 from lib.hooks import HookPathError, resolve_hook
 from lib.main_sync import (
@@ -75,13 +76,16 @@ def _run_precheck(tree: Path, *, gate_base: str | None = None, feature: str | No
         env = {k: v for k, v in os.environ.items() if k != "PSRW_GATE_BASE"}
         if gate_base:
             env["PSRW_GATE_BASE"] = gate_base
+        env = apply_sccache_env(env)
         with gate_slot(f"gate1 {tree.name}"):
             return gate_times.timed(
                 "gate1", tree, lambda: subprocess.run([str(precheck)], cwd=tree, env=env).returncode,
                 feature=feature)
     # Opt-in (.release.json gate_cache): skips the run on a recent PASS for this
     # exact tree. A no-op unless enabled — see lib/gate_cache.py for the risks.
-    return gate_cache.run_cached(tree, precheck, run)
+    return gate_cache.run_cached(
+        tree, precheck, run,
+        on_cache_hit=lambda: gate_times.record_cache_hit("gate1", tree, feature=feature))
 
 
 def _merge_tree_conflicts(rel_wt: Path, base: str, theirs: str) -> list[str]:
