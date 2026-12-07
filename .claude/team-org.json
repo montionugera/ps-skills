@@ -107,6 +107,7 @@
       "install.sh",
       "CLAUDE.md",
       ".claude/team-org.json",
+      ".release.json",
       "scripts/**",
       ".github/**"
     ],
