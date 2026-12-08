@@ -12,7 +12,9 @@ epic checks or promote.
 
 Key = sha256(`git rev-parse HEAD^{tree}` + hash of the precheck script's
 tree-relative path and bytes + the commit of the canonical main ref
-(origin/main, else main, else the literal 'none' — never fetched)). Tree content (not commit, not checkout path), so
+(origin/main, else main, else the literal 'none' — never fetched) + gate-mode
+env vars `PRECHECK_E2E_MODE` and `PRECHECK_FULL`). Runs with `PSRW_SKIP_E2E`
+truthy bypass the cache completely (never hit and never write). Tree content (not commit, not checkout path), so
 the feature worktree and the _release worktree share hits. Only PASS records
 are stored (state: <repo>/.claude/state/gate-pass-cache.json, gitignored, TTL,
 capped at MAX_ENTRIES oldest-dropped). A FAIL never writes a record and
@@ -40,6 +42,7 @@ Risks accepted by enabling it:
 import hashlib
 import json
 import math
+import os
 import sys
 import time
 from dataclasses import dataclass
@@ -57,6 +60,7 @@ MAX_ENTRIES = 200
 DEFAULT_TTL_HOURS = 24.0
 STATE_REL = Path(".claude/state/gate-pass-cache.json")
 _OFF_VALUES = {"off", "0", "false", "no"}
+_GATE_ENV_KEYS = ("PRECHECK_E2E_MODE", "PRECHECK_FULL")
 
 
 @dataclass(frozen=True)
@@ -97,8 +101,19 @@ def gate_hash(tree: Path, precheck: Path) -> str:
 
 
 def _forced_off() -> bool:
-    import os
     return os.environ.get("PSRW_GATE_CACHE", "").strip().lower() in _OFF_VALUES
+
+
+def _skip_e2e_active() -> bool:
+    val = os.environ.get("PSRW_SKIP_E2E", "").strip().lower()
+    return bool(val) and val not in _OFF_VALUES
+
+
+def _env_salt() -> str:
+    return "\0".join(
+        f"{k}={os.environ.get(k, '').strip().lower()}"
+        for k in _GATE_ENV_KEYS
+    )
 
 
 def _tree_sha(tree: Path) -> str | None:
@@ -237,6 +252,9 @@ def run_cached(tree: Path, precheck: Path, run: Callable[[], int],
     cfg = load_config(tree)
     if not cfg.enabled:
         return run()
+    if _skip_e2e_active():
+        print("gate cache bypassed: PSRW_SKIP_E2E is set — running precheck", file=sys.stderr)
+        return run()
     try:
         tsha = _tree_sha(tree)
         clean = _is_clean(tree) if tsha else None
@@ -247,7 +265,9 @@ def run_cached(tree: Path, precheck: Path, run: Callable[[], int],
             return run()
         ghash = gate_hash(tree, precheck)
         path = find_repo_root(tree) / STATE_REL
-        key = hashlib.sha256(f"{tsha}\0{ghash}\0{_main_sha(tree)}".encode()).hexdigest()
+        key = hashlib.sha256(
+            f"{tsha}\0{ghash}\0{_main_sha(tree)}\0{_env_salt()}".encode()
+        ).hexdigest()
     except (OSError, ValueError, RepoNotFoundError) as e:
         print(f"gate cache unavailable ({e}) — running precheck", file=sys.stderr)
         return run()
