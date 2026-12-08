@@ -41,7 +41,7 @@ from lib.repo import find_repo_root, is_ps_release_workflow_repo
 from lib.shipped_unmerged import unmerged_commits, unmerged_warning
 from lib.slug import slugify
 from lib.state import file_lock, mutate_state
-from lib.worktree_gc import gc_lock_key, liveness_refusal, removable
+from lib.worktree_gc import gc_lock_key, list_running_processes_in, liveness_refusal, removable
 
 
 class DirtyTreeError(Exception): pass
@@ -157,6 +157,27 @@ def teardown_worktree(repo: Path, wt: Path, feature_id: str) -> tuple[bool, str]
         except Exception as e:
             print(f"⚠️  Removed {wt.name} but could not drop claim {feature_id}: {e}", file=sys.stderr)
         return True, "removed"
+
+
+def warn_surviving_processes(wt: Path) -> None:
+    """Name the processes keeping a kept worktree busy (detached PPID=1 dev servers), so the
+    session that started them can stop them before it closes."""
+    try:
+        own = Path.cwd().resolve().is_relative_to(Path(wt).resolve())
+    except OSError:
+        own = False
+    try:
+        procs = list_running_processes_in(wt, exclude_ancestors=own)
+    except Exception as e:  # advisory only: must never fail a ship that already merged
+        print(f"⚠️  Could not list processes in {wt} ({e}).", file=sys.stderr)
+        return
+    if procs is None:
+        print(f"⚠️  Could not list processes in {wt} (lsof failed); check for leftover servers: "
+              f"lsof -a -d cwd +D {wt}", file=sys.stderr)
+    elif procs:
+        names = ", ".join(f"{cmd or '?'} (pid={pid})" for pid, cmd in procs)
+        print(f"⚠️  L1: processes still running in {wt.name}: {names}. "
+              f"Stop them (kill <pid>) before closing this session.", file=sys.stderr)
 
 
 def ship_current_work(
@@ -590,6 +611,7 @@ def main() -> int:
             print(f"👉 Change directory: cd {rel_wt}")
         else:
             print(f"\nℹ️  Worktree {cwd.name} kept: {reason}")
+            warn_surviving_processes(cwd)
         # Opportunistically sweep any earlier shipped worktrees that are now idle and removable
         wt_root = repo / ".claude" / "worktrees"
         if wt_root.is_dir():
@@ -608,6 +630,7 @@ def main() -> int:
                         print(f"🧹 Opportunistically removed previously-shipped worktree: {other_wt.name}")
     else:
         print(f"\nℹ️  Worktree {cwd.name} kept (--keep-worktree).")
+        warn_surviving_processes(cwd)
 
     print(f"\n   Continue with next feature, or promote: psrw promote")
     return 0

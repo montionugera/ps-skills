@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Optional, Tuple
 
 from lib.catalog import find_entry, list_entries
-from lib.git_ops import _run as git_run, GitError
+from lib.git_ops import _run as git_run, GitError, _is_native_binary_fd
 
 DEFAULT_ALLOWLIST = {
     "node_modules",
@@ -378,9 +378,28 @@ def is_ignored_entry_allowlisted(
             except OSError:
                 return False
 
+    if not rel_path.endswith("/") and _is_contained_native_binary(wt, norm_rel):
+        return True
+
     if repo is not None and _tree_identical_to_repo(wt, repo, norm_rel):
         return True
     return False
+
+
+def _is_contained_native_binary(wt: Path, norm_rel: str) -> bool:
+    """A compiled executable (`go build -o app`) is rebuildable output, never hand-edited
+    work. Read through the _open_beneath fd, so a swapped-in symlink cannot redirect it.
+    third_party/ holds vendored prebuilts that may not be rebuildable: never discarded here."""
+    if any(part.lower() == "third_party" for part in Path(norm_rel).parts):
+        return False
+    try:
+        fd = _open_beneath(wt, _split_rel(norm_rel))
+    except OSError:
+        return False
+    try:
+        return _is_native_binary_fd(fd, Path(norm_rel).name)
+    finally:
+        os.close(fd)
 
 
 def gc_lock_key(repo: Path, wt: Path) -> Path:
@@ -442,47 +461,51 @@ def is_worktree_locked(repo: Path, wt: Path) -> bool:
     return False
 
 
-def has_running_process_in(wt: Path, *, exclude_ancestors: bool = False) -> bool:
-    """L1: True if a process other than this one or its parent has cwd under wt.
+def list_running_processes_in(wt: Path, *, exclude_ancestors: bool = False) -> Optional[list[tuple[int, str]]]:
+    """L1: sorted (pid, command) of processes other than this one or its parent with cwd under wt.
 
     exclude_ancestors also skips the whole ancestor chain: only for tearing down
     the caller's own worktree (shell -> psrw -> ship run from inside it), never
     for other worktrees, where an ancestor sitting there is a live session.
-    lsof runs from / so it never reports itself. Fails closed: if lsof cannot
-    run, errors, or lists no processes at all, the worktree is treated as in use.
+    lsof runs from / so it never reports itself. Fails closed: None if lsof cannot
+    run, errors, or lists no processes at all.
     """
     try:
         cp = subprocess.run(
-            ["lsof", "-a", "-d", "cwd", "-R", "-FpRn"],
+            ["lsof", "-a", "-d", "cwd", "-R", "-FpcRn"],
             cwd="/",  # else lsof, our child, would report its own inherited cwd
             capture_output=True,
             text=True,
+            errors="replace",
             check=False,
             timeout=5,
         )
     except (OSError, subprocess.SubprocessError) as e:
         print(f"psrw: lsof failed ({e}); treating {wt} as in use", file=sys.stderr)
-        return True
+        return None
 
     parents: dict[int, int] = {}
-    cwds: list[tuple[int, str]] = []
+    cwds: list[tuple[int, str, str]] = []
     pid = None
+    cmd = ""
     for line in cp.stdout.splitlines():
         tag, val = line[:1], line[1:]
         try:
             if tag == "p":
-                pid = int(val)
+                pid, cmd = int(val), ""
+            elif tag == "c":
+                cmd = val
             elif tag == "R" and pid is not None:
                 parents[pid] = int(val)
             elif tag == "n" and pid is not None:
-                cwds.append((pid, val))
+                cwds.append((pid, cmd, val))
         except ValueError:
             cwds = []
             break
     if cp.returncode != 0 or not cwds:
         print(f"psrw: lsof exited {cp.returncode} with no usable output; treating {wt} as in use",
               file=sys.stderr)
-        return True
+        return None
 
     excluded = {os.getpid(), os.getppid()}
     if exclude_ancestors:
@@ -492,10 +515,16 @@ def has_running_process_in(wt: Path, *, exclude_ancestors: bool = False) -> bool
             cur = parents.get(cur, 0)
 
     wt_str = str(Path(wt).resolve())
-    return any(
-        p not in excluded and (path == wt_str or path.startswith(wt_str + "/"))
-        for p, path in cwds
-    )
+    return sorted({
+        (p, c) for p, c, path in cwds
+        if p not in excluded and (path == wt_str or path.startswith(wt_str + "/"))
+    })
+
+
+def has_running_process_in(wt: Path, *, exclude_ancestors: bool = False) -> bool:
+    """L1: True if a process is in wt or lsof could not tell (see list_running_processes_in)."""
+    procs = list_running_processes_in(wt, exclude_ancestors=exclude_ancestors)
+    return procs is None or bool(procs)
 
 
 def liveness_refusal(wt: Path, *, exclude_ancestors: bool = False) -> Optional[str]:

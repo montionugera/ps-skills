@@ -837,3 +837,119 @@ def test_l3_unreadable_gitdir_counts_as_recent(tmp_path: Path):
         assert worktree_gc.is_modified_recently(wt, gitdir, 3600) is True
     finally:
         (gitdir / "locked").chmod(0o755)
+
+
+# ── S5: gitignored native executables pass; third_party/ stays fail-closed ─────
+
+from tests.test_git_ops import _MACHO, _elf, _fat, _macho  # noqa: E402
+
+_CLASS = b"\xca\xfe\xba\xbe\x00\x00\x00\x34" + b"\0" * 56
+
+
+def _write(path: Path, data: bytes, mode: int = 0o755) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    path.chmod(mode)
+
+
+@pytest.mark.parametrize("name, data", [
+    ("app", _MACHO),
+    ("app-big", _MACHO + b"\0" * (17 * 1024 * 1024)),
+    ("universal", _fat(_MACHO)),
+    ("go-bin", _elf(2)),
+    ("pie", _elf(3)),
+])
+def test_s5_allows_ignored_native_executable_files(tmp_path: Path, name, data):
+    wt = tmp_path / "wt"
+    _write(wt / "cmd" / name, data)
+    assert worktree_gc.is_ignored_entry_allowlisted(wt, f"cmd/{name}") is True
+
+
+def test_s5_native_binary_allowlist_refuses_everything_else(tmp_path: Path):
+    wt = tmp_path / "wt"
+    ext = _ext(tmp_path)
+    _write(ext / "app", _MACHO)
+    _write(wt / "real-app", _MACHO)
+    (wt / "link-app").symlink_to(ext / "app")
+    (wt / "link-to-own").symlink_to("real-app")
+    (wt / "linkdir").symlink_to(ext)
+    for name, data, mode in [
+        ("lib.dylib", _macho(6), 0o755), ("libgd.so", _elf(3), 0o755), ("obj.o", _macho(1), 0o644),
+        ("Foo.class", _CLASS, 0o755), ("run.sh", b"#!/bin/sh\necho hi\n", 0o755),
+        (".env", b"KEY=1\n", 0o600), ("pie-noexec", _elf(3), 0o644),
+    ]:
+        _write(wt / name, data, mode)
+        assert worktree_gc.is_ignored_entry_allowlisted(wt, name) is False, name
+    os.mkfifo(wt / "fifo")
+    _write(wt / "tools" / "app", _MACHO)
+    for rel in ("link-app", "link-to-own", "linkdir/app", "fifo", "tools/", "real-app/", "../wt/real-app"):
+        assert worktree_gc.is_ignored_entry_allowlisted(wt, rel) is False, rel
+
+
+def test_s5_removable_with_rebuilt_root_binary_larger_than_cap(tmp_repo_with_release: Path, fixed_owner: str):
+    """AC-3: `go build -o app .` in a feature leaves a >16 MiB binary that differs from main's."""
+    repo = tmp_repo_with_release
+    wt = _prepare_shipped_worktree(repo, fixed_owner, "S5 native binary", "/joy-companion\n")
+    _write(repo / "joy-companion", _MACHO + b"\1" * 64)
+    _write(wt / "joy-companion", _MACHO + b"\0" * (17 * 1024 * 1024))
+    ok, reason = removable(repo, wt, skip_liveness=True)
+    assert ok, reason
+
+
+@pytest.mark.parametrize("make", ["kotlin", "symlink", "binary"])
+def test_s5_third_party_stays_fail_closed(tmp_repo_with_release: Path, fixed_owner: str, tmp_path: Path, make):
+    """AC-2: third_party/rokid/ holds hand-edited, unsynced glasses Kotlin: never discarded."""
+    repo = tmp_repo_with_release
+    wt = _prepare_shipped_worktree(repo, fixed_owner, f"S5 third_party {make}", "/third_party/rokid/\n")
+    rokid = wt / "third_party" / "rokid"
+    rokid.mkdir(parents=True)
+    if make == "kotlin":
+        (rokid / "foo.kt").write_text("class Foo\n")
+    elif make == "symlink":
+        (rokid / "glasses").symlink_to(_ext(tmp_path))
+    else:
+        _write(rokid / "app", _MACHO)
+    assert removable(repo, wt, skip_liveness=True) == (
+        False, "S5: non-allowlisted ignored file present: third_party/rokid/")
+
+
+def test_s5_third_party_binary_listed_file_by_file_stays_fail_closed(tmp_repo_with_release: Path, fixed_owner: str):
+    """A file-level rule makes git list `third_party/protoc` itself: a vendored prebuilt is still kept."""
+    repo = tmp_repo_with_release
+    wt = _prepare_shipped_worktree(repo, fixed_owner, "S5 third_party file rule", "/third_party/*\n")
+    _write(wt / "third_party" / "protoc", _MACHO)
+    assert worktree_gc.is_ignored_entry_allowlisted(wt, "Third_Party/protoc") is False
+    assert removable(repo, wt, skip_liveness=True) == (
+        False, "S5: non-allowlisted ignored file present: third_party/protoc")
+
+
+def test_list_running_processes_names_commands_and_resets_per_record(tmp_path: Path, monkeypatch):
+    wt = tmp_path.resolve() / "wt"
+    out = (f"p999001\ncssostub\nR1\nfcwd\nn{wt}\n"
+           f"p999003\nR1\nfcwd\nn{wt}/sub\n"
+           f"p999002\ncapi\nR1\nfcwd\nn{wt}\n"
+           f"p999004\ncelse\nR1\nfcwd\nn{wt}-other\n")
+    _fake_lsof(monkeypatch, out)
+    assert worktree_gc.list_running_processes_in(wt) == [(999001, "ssostub"), (999002, "api"), (999003, "")]
+    assert has_running_process_in(wt) is True
+    _fake_lsof(monkeypatch, f"p999004\ncelse\nR1\nfcwd\nn{wt}-other\n")
+    assert worktree_gc.list_running_processes_in(wt) == []
+    assert has_running_process_in(wt) is False
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"exc": FileNotFoundError("lsof")},
+    {"returncode": 1, "stdout": "p1\ncinit\nR0\nfcwd\nn/\n"},
+    {"returncode": 0, "stdout": ""},
+])
+def test_list_running_processes_fails_closed_with_none(tmp_path: Path, monkeypatch, kwargs):
+    _fake_lsof(monkeypatch, **kwargs)
+    assert worktree_gc.list_running_processes_in(tmp_path / "wt") is None
+
+
+def test_liveness_refusal_keeps_exact_l1_reason_via_has_running_process_in(tmp_path: Path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(worktree_gc, "has_running_process_in", lambda p, **kw: calls.append(kw) or True)
+    assert worktree_gc.L1_REASON == "L1: an active process has its current working directory inside worktree"
+    assert worktree_gc.liveness_refusal(tmp_path, exclude_ancestors=True) == worktree_gc.L1_REASON
+    assert calls == [{"exclude_ancestors": True}]

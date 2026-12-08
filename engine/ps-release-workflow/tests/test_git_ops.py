@@ -386,3 +386,55 @@ def test_is_native_binary_only_matches_executables(tmp_path: Path, name, data, m
     link = tmp_path / f"{name}-link"
     link.symlink_to(p)
     assert _is_native_binary(link) is False
+
+
+def test_wt_default_excludes_cover_third_party():
+    from lib.git_ops import _WT_DEFAULT_EXCLUDES
+    assert '"third_party/"' in _WT_DEFAULT_EXCLUDES
+
+
+def test_strip_removes_ignored_third_party_trees_and_keeps_tracked_files(tmp_repo: Path, tmp_path: Path):
+    """AC-1: a copied gitignored third_party/ (root, under a tracked third_party/, or nested in a
+    collapsed ignored parent) goes, symlinks included, without following them or touching tracked files."""
+    from lib.git_ops import _strip_copied_secrets
+    ext = tmp_path / "ext-glasses"
+    ext.mkdir()
+    (ext / "Main.kt").write_text("fun main() {}\n")
+    (tmp_repo / ".gitignore").write_text("/third_party/rokid/\npackages/\n")
+    (tmp_repo / "third_party").mkdir()
+    (tmp_repo / "third_party" / "LICENSE").write_text("tracked\n")
+    subprocess.run(["git", "add", "-f", ".gitignore", "third_party/LICENSE"], cwd=tmp_repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "tracked third_party"], cwd=tmp_repo, check=True)
+    rokid = tmp_repo / "third_party" / "rokid"
+    (rokid / "build" / "glasses").mkdir(parents=True)
+    (rokid / "build" / "glasses" / "App.kt").write_text("class App\n")
+    (rokid / "glasses").symlink_to(ext)
+    nested = tmp_repo / "packages" / "sdk" / "third_party"
+    nested.mkdir(parents=True)
+    (nested / "lib.c").write_text("int x;\n")
+    (tmp_repo / "packages" / "sdk" / "keep.txt").write_text("keep\n")
+
+    _strip_copied_secrets(tmp_repo)
+
+    assert not rokid.exists() and not rokid.is_symlink()
+    assert not nested.exists()
+    assert (tmp_repo / "packages" / "sdk" / "keep.txt").is_file()
+    assert (tmp_repo / "third_party" / "LICENSE").read_text() == "tracked\n"
+    assert (ext / "Main.kt").is_file(), "the symlink target outside the worktree must survive"
+
+
+def test_is_native_binary_fd_reads_through_the_given_fd(tmp_path: Path):
+    """The fd, not the path, decides: renaming a script over the path after open changes nothing."""
+    from lib.git_ops import _is_native_binary_fd
+    p = tmp_path / "app"
+    p.write_bytes(_MACHO)
+    p.chmod(0o755)
+    fd = os.open(p, os.O_RDONLY)
+    try:
+        os.read(fd, 3)
+        (tmp_path / "evil").write_bytes(b"#!/bin/sh\n")
+        os.replace(tmp_path / "evil", p)
+        assert _is_native_binary_fd(fd, "app") is True
+        assert _is_native_binary_fd(fd, "libapp.so") is True
+    finally:
+        os.close(fd)
