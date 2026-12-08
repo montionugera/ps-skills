@@ -1,4 +1,5 @@
 """Gate timing log (lib/gate_times.py) and the `psrw gate-times` verb."""
+import datetime as dt
 import json
 import subprocess
 import sys
@@ -156,3 +157,111 @@ def test_cli_excludes_cache_hits_from_mean_and_max_and_counts_them(tmp_path):
     out = _cli(env_log=log).stdout
     assert "gate1: 2 run(s), mean 15.0s, max 20.0s, 2 cache hit(s)" in out
     assert "gate2: 0 run(s), 1 cache hit(s)" in out
+
+
+def _repo_rows(repo: Path) -> list[dict]:
+    path = repo / ".claude/state/gate-timing.jsonl"
+    return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+
+def _head(repo: Path) -> str:
+    return subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True).stdout.strip()
+
+
+def test_gate1_pass_and_fail_append_repo_timing_rows(tmp_repo, monkeypatch):
+    assert gate_times.timed("gate1", tmp_repo, lambda: 0) == 0
+    assert gate_times.timed("gate1", tmp_repo, lambda: 4) == 4
+    ok_row, fail_row = _repo_rows(tmp_repo)
+    assert set(ok_row) == {"ts", "sha", "branch", "section", "secs", "ok", "source"}
+    assert (ok_row["sha"], ok_row["branch"], ok_row["section"], ok_row["source"]) == \
+        (_head(tmp_repo), "main", "total", "psrw")
+    assert ok_row["ok"] is True and fail_row["ok"] is False
+    assert ok_row["ts"].endswith("Z") and ok_row["secs"] >= 0
+
+
+def test_gate2_and_cache_hits_write_no_repo_timing_row(tmp_repo):
+    gate_times.timed("gate2", tmp_repo, lambda: 0)
+    gate_times.record_cache_hit("gate1", tmp_repo)
+    assert _repo_rows(tmp_repo) == []
+
+
+def test_worktree_gate1_row_lands_in_the_main_checkout(tmp_repo):
+    wt = tmp_repo.parent / "wt"
+    subprocess.run(["git", "worktree", "add", "-q", "-b", "feat", str(wt)], cwd=tmp_repo, check=True)
+    gate_times.timed("gate1", wt, lambda: 0)
+    assert not (wt / ".claude/state/gate-timing.jsonl").exists()
+    assert _repo_rows(tmp_repo)[0]["branch"] == "feat"
+
+
+def test_precheck_total_within_10s_is_not_double_logged(tmp_repo):
+    state = tmp_repo / ".claude/state"
+    state.mkdir(parents=True)
+    now = gate_times.datetime.now(gate_times.timezone.utc).isoformat()
+    own = {"ts": now, "sha": _head(tmp_repo), "branch": "main", "section": "total", "secs": 9, "ok": True}
+    (state / "gate-timing.jsonl").write_text(json.dumps(own) + "\nnot json\n")
+    gate_times.timed("gate1", tmp_repo, lambda: 0)
+    assert len(_repo_rows_lenient(tmp_repo)) == 1
+
+
+def test_stale_or_other_branch_precheck_total_still_logs(tmp_repo):
+    state = tmp_repo / ".claude/state"
+    state.mkdir(parents=True)
+    sha = _head(tmp_repo)
+    rows = [{"ts": "2020-01-01T00:00:00Z", "sha": sha, "branch": "main", "section": "total"},
+            {"ts": gate_times.datetime.now(gate_times.timezone.utc).isoformat(), "sha": sha,
+             "branch": "other", "section": "total"}]
+    (state / "gate-timing.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    gate_times.timed("gate1", tmp_repo, lambda: 0)
+    assert _repo_rows(tmp_repo)[-1]["source"] == "psrw"
+
+
+def test_logged_env_guard_skips_the_repo_row(tmp_repo, monkeypatch):
+    monkeypatch.setenv("PSRW_GATE_TIMING_LOGGED", "1")
+    gate_times.timed("gate1", tmp_repo, lambda: 0)
+    assert _repo_rows(tmp_repo) == []
+
+
+def test_unwritable_repo_timing_never_changes_the_gate_result(tmp_repo, capsys):
+    (tmp_repo / ".claude").mkdir()
+    (tmp_repo / ".claude/state").write_text("a file, not a dir")
+    assert gate_times.timed("gate1", tmp_repo, lambda: 0) == 0
+    assert gate_times.timed("gate1", tmp_repo, lambda: 2) == 2
+    assert "gate-timing.jsonl not recorded" in capsys.readouterr().err
+
+
+def test_non_git_tree_never_changes_the_gate_result(tmp_path, capsys):
+    assert gate_times.timed("gate1", tmp_path, lambda: 1) == 1
+    assert "gate-timing.jsonl not recorded" in capsys.readouterr().err
+
+
+def _repo_rows_lenient(repo: Path) -> list[dict]:
+    rows = []
+    for line in (repo / ".claude/state/gate-timing.jsonl").read_text().splitlines():
+        try:
+            rows.append(json.loads(line))
+        except json.JSONDecodeError:
+            pass
+    return rows
+
+
+def test_naive_and_offset_precheck_timestamps_dedup_without_raising(tmp_repo):
+    state = tmp_repo / ".claude/state"
+    state.mkdir(parents=True)
+    now = gate_times.datetime.now(gate_times.timezone.utc)
+    naive = {"ts": now.replace(tzinfo=None).isoformat(), "sha": _head(tmp_repo), "branch": "main", "section": "total"}
+    (state / "gate-timing.jsonl").write_text(json.dumps(naive) + "\n" + json.dumps({"ts": 5, "section": "total"}) + "\n")
+    assert gate_times.timed("gate1", tmp_repo, lambda: 3) == 3
+    assert len(_repo_rows(tmp_repo)) == 2
+    bangkok = gate_times.timezone(dt.timedelta(hours=7))
+    offset = dict(naive, ts=gate_times.datetime.now(bangkok).isoformat(), branch="main")
+    (state / "gate-timing.jsonl").write_text(json.dumps(offset) + "\n")
+    gate_times.timed("gate1", tmp_repo, lambda: 0)
+    assert len(_repo_rows(tmp_repo)) == 1
+
+
+def test_a_raising_gate_writes_no_repo_timing_row(tmp_repo):
+    def boom():
+        raise KeyboardInterrupt
+    with pytest.raises(KeyboardInterrupt):
+        gate_times.timed("gate1", tmp_repo, boom)
+    assert _repo_rows(tmp_repo) == []

@@ -121,7 +121,8 @@ def _tree_sha(tree: Path) -> str | None:
     return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else None
 
 
-_OWN_STATE = (STATE_REL, STATE_REL.with_suffix(STATE_REL.suffix + ".tmp"))
+_OWN_STATE = (STATE_REL, STATE_REL.with_suffix(STATE_REL.suffix + ".tmp"),
+              Path(".claude/state/gate-timing.jsonl"))
 
 
 def _is_clean(tree: Path) -> bool | None:
