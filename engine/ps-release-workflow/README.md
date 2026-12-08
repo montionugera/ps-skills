@@ -29,8 +29,9 @@ own edit tools; see [`docs/lifecycle.md#guard-guarantees`](docs/lifecycle.md#gua
 
 - **Warm caches, never secrets:** new worktrees get the main checkout's ignored caches (`graft/`, `node_modules/`,
   `target/`, ...) via `wt step copy-ignored`, but never `secrets/`, `*.prod`, `.env*.prod`, `*.key`, `*.pem`,
-  `*secret*.json` or SwiftPM `.build/`: they are excluded, and anything `wt` still copies inside a collapsed ignored
-  directory is stripped afterwards. Tracked files are never touched.
+  `*secret*.json`, SwiftPM `.build/` or `.docker-data/`: they are excluded, and anything `wt` still copies inside a
+  collapsed ignored directory is stripped afterwards, along with ignored compiled Mach-O/ELF executables outside the
+  warm caches. Tracked files are never touched.
 
 ## Scripts
 
@@ -47,7 +48,7 @@ own edit tools; see [`docs/lifecycle.md#guard-guarantees`](docs/lifecycle.md#gua
 | `status.py` (`psrw status`) | One-screen report of what is in flight, including reclaimable worktrees count. |
 | `hotfix.py` (`psrw hotfix`) | Create a sibling hotfix worktree (`--sync-release` is an alias for `psrw sync-main`). |
 | `sync_main.py` (`psrw sync-main`) | Merge `main` (hotfixes) into the open `release/<v>`, verify with Gate 1, roll back on failure; `--deploy` redeploys locally. |
-| `gc_worktrees.py` (`psrw gc`) | Garbage collect and prune shipped/merged feature worktrees using rigorous safety (S1–S8) and liveness (L1–L3) checks. Report-only by default; `--apply` executes removal; `--force` overrides uncommitted/ignored/idle checks; `--json` emits machine-readable reports. |
+| `gc_worktrees.py` (`psrw gc`) | Garbage collect and prune shipped/merged feature worktrees using rigorous safety (S1–S8) and liveness (L1–L3) checks. Report-only by default; `--apply` executes removal; `--force` overrides uncommitted/ignored/idle checks; `--json` emits machine-readable reports. L2 counts stopped containers too; `--apply` re-checks S1–S8 and L1–L3 inside each worktree's lock. `promote` runs the same non-`--force` apply after it unfreezes the release. |
 | `gate_times.py` (`psrw gate-times`) | Print the last N (`-n`, default 20) Gate 1 / Gate 2 runs from the timing log, with mean and max seconds per gate. |
 | `cleanup_legacy_worktrees.py` | Interactive GC of marker-less ("legacy") worktrees, showing merged-to-main status. |
 | `guard_check.py` | PreToolUse hook: blocks edits on `main` of an opted-in repo, or in a worktree owned by another session. See *Guard guarantees* in `docs/lifecycle.md`. |

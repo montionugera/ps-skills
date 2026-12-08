@@ -2,6 +2,7 @@ import json
 import math
 import os
 import shutil
+import stat
 import subprocess
 import sys
 from collections.abc import Iterable
@@ -85,8 +86,16 @@ def commit_all(cwd: Path, message: str) -> None:
 
 
 _SECRET_AND_BUILD_EXCLUDES = (
-    "secrets/", "*.prod", ".env*.prod", "*.key", "*.pem", "*secret*.json", ".build/",
+    "secrets/", "*.prod", ".env*.prod", "*.key", "*.pem", "*secret*.json", ".build/", ".docker-data/",
 )
+
+_MACHO_BYTEORDER = {
+    b"\xfe\xed\xfa\xce": "big", b"\xfe\xed\xfa\xcf": "big",
+    b"\xce\xfa\xed\xfe": "little", b"\xcf\xfa\xed\xfe": "little",
+}
+_FAT_BYTEORDER = {b"\xca\xfe\xba\xbe": "big", b"\xbe\xba\xfe\xca": "little"}
+_MH_EXECUTE = 2
+_ET_EXEC, _ET_DYN = 2, 3
 
 _WT_DEFAULT_EXCLUDES = "step.copy-ignored.exclude=" + json.dumps([
     ".DS_Store", ".venv/", "venv/", "__pycache__/", ".pytest_cache/",
@@ -144,6 +153,39 @@ def _is_secret_or_build(name: str) -> bool:
     return any(name == p[:-1] if p.endswith("/") else fnmatchcase(name, p) for p in _SECRET_AND_BUILD_EXCLUDES)
 
 
+def _is_macho_executable(head: bytes) -> bool:
+    order = _MACHO_BYTEORDER.get(head[:4])
+    return order is not None and int.from_bytes(head[12:16], order) == _MH_EXECUTE
+
+
+def _is_native_binary(path: Path) -> bool:
+    """True for a regular, non-symlink compiled executable: thin Mach-O MH_EXECUTE, a fat
+    binary whose first slice is one, or ELF ET_EXEC / executable non-.so PIE. Libraries
+    (.dylib, .so, .o) and Java .class files (same 0xcafebabe magic as fat) are kept."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return False
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return False
+        head = os.read(fd, 20)
+        executable = bool(st.st_mode & 0o111)
+        if head[:4] == b"\x7fELF" and len(head) >= 18:
+            e_type = int.from_bytes(head[16:18], "little" if head[5] == 1 else "big")
+            return e_type == _ET_EXEC or (e_type == _ET_DYN and executable and ".so" not in path.name)
+        fat_order = _FAT_BYTEORDER.get(head[:4])
+        if fat_order and executable and len(head) >= 20:
+            slice_offset = int.from_bytes(head[16:20], fat_order)
+            return _is_macho_executable(os.pread(fd, 16, slice_offset))
+        return _is_macho_executable(head)
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+
+
 def _warn_strip(path: object, err: object) -> None:
     print(f"WARNING: could not strip {path} from the new worktree: {err}", file=sys.stderr)
 
@@ -161,7 +203,10 @@ def _remove(path: Path) -> None:
 
 
 def _strip_copied_secrets(target_dir: Path) -> None:
-    """Remove secrets and `.build/` that `wt step copy-ignored` let through.
+    """Remove secrets, `.build/`, `.docker-data/` and compiled native executables that
+    `wt step copy-ignored` let through. Executables go only when git names the file itself
+    (`joy-companion`, `runner/joy-runner`): inside a collapsed ignored dir they belong to a
+    tool cache (Pods/, .tox/) that needs them.
 
     wt's excludes only match the entries git lists, so a collapsed ignored parent (`packages/`) is copied whole,
     `packages/swift/.build/` included. A fresh worktree's untracked entries are exactly what wt copied, and
@@ -177,7 +222,7 @@ def _strip_copied_secrets(target_dir: Path) -> None:
         if any(part in _WARM_CACHE_MARKERS for part in parts):
             continue
         path = target_dir.joinpath(*parts)
-        if any(_is_secret_or_build(part) for part in parts):
+        if any(_is_secret_or_build(part) for part in parts) or _is_native_binary(path):
             _remove(path)
             continue
         if not path.is_dir() or path.is_symlink():

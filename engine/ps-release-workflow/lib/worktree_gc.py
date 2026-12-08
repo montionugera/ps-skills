@@ -64,7 +64,12 @@ DEFAULT_ALLOWLIST = {
     "builds",
     "studio-cache",
     ".claude/state",
+    ".docker-data",
 }
+
+# Disposable state/data dirs: they must hold no symlink anywhere, not just at the top.
+# Package caches (node_modules, .venv) legitimately contain internal symlinks, so they are not here.
+STRICT_NO_INTERNAL_SYMLINK_ALLOWLIST = frozenset({".claude/state", ".docker-data"})
 
 L1_REASON = "L1: an active process has its current working directory inside worktree"
 L2_REASON = "L2: an active container mounts this worktree"
@@ -83,12 +88,44 @@ def _files_byte_identical(
     """Return (True, size_bytes) iff both paths are real non-symlink regular files with
     identical bytes and size <= max_file_bytes. Uses O_NOFOLLOW|O_NONBLOCK + fstat to
     defend against symlink/FIFO TOCTOU swaps. Never logs file contents."""
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     wt_fd = -1
     repo_fd = -1
     try:
-        wt_fd = os.open(wt_file, flags)
-        repo_fd = os.open(repo_file, flags)
+        wt_fd = os.open(wt_file, _FILE_FLAGS)
+        repo_fd = os.open(repo_file, _FILE_FLAGS)
+        return _fds_identical(wt_fd, repo_fd, max_file_bytes)
+    except OSError:
+        return False, 0
+    finally:
+        _close(wt_fd, repo_fd)
+
+
+def _contained_files_identical(wt: Path, repo: Path, parts: tuple[str, ...]) -> Tuple[bool, int]:
+    """_files_byte_identical for `parts` under both roots, opened via _open_beneath so no
+    directory component on either side can be swapped for a symlink mid-check."""
+    wt_fd = -1
+    repo_fd = -1
+    try:
+        wt_fd = _open_beneath(wt, parts)
+        repo_fd = _open_beneath(repo, parts)
+        return _fds_identical(wt_fd, repo_fd, IDENTICAL_MAX_FILE_BYTES)
+    except OSError:
+        return False, 0
+    finally:
+        _close(wt_fd, repo_fd)
+
+
+def _close(*fds: int) -> None:
+    for fd in fds:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
+def _fds_identical(wt_fd: int, repo_fd: int, max_file_bytes: int) -> Tuple[bool, int]:
+    try:
         wt_st = os.fstat(wt_fd)
         repo_st = os.fstat(repo_fd)
         if not stat.S_ISREG(wt_st.st_mode) or not stat.S_ISREG(repo_st.st_mode):
@@ -118,17 +155,6 @@ def _files_byte_identical(
         return True, expected
     except OSError:
         return False, 0
-    finally:
-        if wt_fd >= 0:
-            try:
-                os.close(wt_fd)
-            except OSError:
-                pass
-        if repo_fd >= 0:
-            try:
-                os.close(repo_fd)
-            except OSError:
-                pass
 
 
 def _tree_identical_to_repo(wt: Path, repo: Path, norm_rel: str) -> bool:
@@ -144,7 +170,7 @@ def _tree_identical_to_repo(wt: Path, repo: Path, norm_rel: str) -> bool:
             return False
         wt_st = os.lstat(wt_root)
         if stat.S_ISREG(wt_st.st_mode):
-            ok, _ = _files_byte_identical(wt_root, repo_root, max_file_bytes=IDENTICAL_MAX_FILE_BYTES)
+            ok, _ = _contained_files_identical(wt, repo, _split_rel(norm_rel))
             return ok
         if not stat.S_ISDIR(wt_st.st_mode):
             return False
@@ -179,12 +205,7 @@ def _tree_identical_to_repo(wt: Path, repo: Path, norm_rel: str) -> bool:
                             return False
                         if st.st_size > IDENTICAL_MAX_FILE_BYTES or total_bytes + st.st_size > IDENTICAL_MAX_TOTAL_BYTES:
                             return False
-                        repo_file = _contained_non_symlink_path(repo, child_rel)
-                        if repo_file is None:
-                            return False
-                        ok, sz = _files_byte_identical(
-                            Path(entry.path), repo_file, max_file_bytes=IDENTICAL_MAX_FILE_BYTES
-                        )
+                        ok, sz = _contained_files_identical(wt, repo, _split_rel(child_rel))
                         if not ok:
                             return False
                         total_bytes += sz
@@ -197,27 +218,63 @@ def _tree_identical_to_repo(wt: Path, repo: Path, norm_rel: str) -> bool:
         return False
 
 
-def _contained_non_symlink_path(wt: Path, rel_path: str) -> Optional[Path]:
-    """Resolve `wt / rel_path` only if every component from `wt` down is not a symlink
-    and stays inside `wt`. Fails closed (returns None) on traversal, symlink, or OSError."""
+_FILE_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+_DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+
+
+def _split_rel(rel_path: str) -> Optional[tuple[str, ...]]:
     norm_rel = rel_path.rstrip("/")
     if not norm_rel or norm_rel.startswith("/"):
         return None
     parts = Path(norm_rel).parts
     if not parts or any(p in ("", ".", "..") for p in parts):
         return None
+    return parts
+
+
+def _parent_dir_fd(root: Path, parts: tuple[str, ...]) -> int:
+    """fd of the directory holding parts[-1], walked from `root` one component at a time
+    with O_NOFOLLOW|O_DIRECTORY, so no ancestor can be a symlink. Raises OSError."""
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
     try:
-        wt_resolved = wt.resolve()
-        cur = wt
-        for part in parts:
-            cur = cur / part
-            if cur.is_symlink():
-                return None
-            if not cur.resolve().is_relative_to(wt_resolved):
-                return None
-        return cur
+        for part in parts[:-1]:
+            nxt = os.open(part, _DIR_FLAGS, dir_fd=fd)
+            os.close(fd)
+            fd = nxt
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def _open_beneath(root: Path, parts: Optional[tuple[str, ...]]) -> int:
+    """Open root/parts as a regular file with no symlink anywhere below `root`. Raises OSError."""
+    if parts is None:
+        raise OSError("invalid relative path")
+    parent = _parent_dir_fd(root, parts)
+    try:
+        return os.open(parts[-1], _FILE_FLAGS, dir_fd=parent)
+    finally:
+        os.close(parent)
+
+
+def _contained_non_symlink_path(wt: Path, rel_path: str) -> Optional[Path]:
+    """Return `wt / rel_path` only if it exists and neither it nor any ancestor below `wt`
+    is a symlink; O(depth), via dir_fd walk. Fails closed (None) on traversal or OSError."""
+    parts = _split_rel(rel_path)
+    if parts is None:
+        return None
+    try:
+        parent = _parent_dir_fd(wt, parts)
+        try:
+            st = os.stat(parts[-1], dir_fd=parent, follow_symlinks=False)
+        finally:
+            os.close(parent)
     except OSError:
         return None
+    if stat.S_ISLNK(st.st_mode):
+        return None
+    return wt.joinpath(*parts)
 
 
 def _tree_has_symlink(path: Path) -> bool:
@@ -302,11 +359,15 @@ def is_ignored_entry_allowlisted(
                 target = _contained_non_symlink_path(wt, norm_rel)
                 if target is not None and not _tree_has_symlink(target):
                     return True
-        else:
-            if any(part == pattern or fnmatch.fnmatch(part, pattern) for part in parts):
-                return True
-            if fnmatch.fnmatch(norm_rel, pattern):
-                return True
+        elif any(part == pattern or fnmatch.fnmatch(part, pattern) for part in parts) or fnmatch.fnmatch(
+            norm_rel, pattern
+        ):
+            target = _contained_non_symlink_path(wt, norm_rel)
+            if target is None:
+                continue
+            if any(part in STRICT_NO_INTERNAL_SYMLINK_ALLOWLIST for part in parts) and _tree_has_symlink(target):
+                continue
+            return True
 
     if rel_path.endswith("/"):
         target = _contained_non_symlink_path(wt, norm_rel)
@@ -451,17 +512,22 @@ DOCKER_DAEMON_DOWN = ("is the docker daemon running", "if the daemon is running"
 
 
 def is_container_mounting(wt: Path) -> bool:
-    """L2: True if a running container mounts wt.
+    """L2: True if any container, running or stopped, mounts wt (a stopped DB container
+    still owns its `.docker-data/` volume).
 
     Fails closed like L1: if docker is installed but cannot be queried (timeout,
     error, unknown non-zero exit), wt is treated as mounted. Only a missing docker
-    CLI or a daemon that plainly is not running counts as "no containers".
+    CLI or a daemon that plainly is not running counts as "no containers", and not
+    even then when wt holds `.docker-data/`: a stopped daemon hides the container that owns it.
     """
+    has_docker_data = os.path.lexists(wt / ".docker-data")
     try:
-        cp = subprocess.run(["docker", "ps", "-q"], capture_output=True, text=True, check=False, timeout=5)
+        cp = subprocess.run(["docker", "ps", "-a", "-q"], capture_output=True, text=True, check=False, timeout=5)
         if cp.returncode != 0:
             if any(m in cp.stderr.lower() for m in DOCKER_DAEMON_DOWN):
-                return False
+                if has_docker_data:
+                    print(f"psrw: docker daemon is down; treating {wt} (.docker-data) as mounted", file=sys.stderr)
+                return has_docker_data
             raise RuntimeError(f"docker ps exited {cp.returncode}: {cp.stderr.strip()[:200]}")
         cids = cp.stdout.split()
         if not cids:
@@ -477,7 +543,7 @@ def is_container_mounting(wt: Path) -> bool:
         if inspect_cp.returncode != 0 and not (gone and inspect_cp.stderr.strip()):
             raise RuntimeError(f"docker inspect exited {inspect_cp.returncode}: {inspect_cp.stderr.strip()[:200]}")
     except FileNotFoundError:
-        return False
+        return has_docker_data
     except Exception as e:
         print(f"psrw: docker check failed ({e}); treating {wt} as mounted", file=sys.stderr)
         return True
@@ -494,27 +560,23 @@ def is_container_mounting(wt: Path) -> bool:
 
 
 def is_modified_recently(wt: Path, gitdir: Optional[Path], idle_seconds: float) -> bool:
-    """L3: Return True if any file in gitdir or tracked tree was modified recently."""
-    now = time.time()
-    cutoff = now - idle_seconds
+    """L3: Return True if any file in gitdir or the worktree dir itself was modified
+    recently. Fails closed: anything unreadable counts as recent."""
+    cutoff = time.time() - idle_seconds
 
-    # Check gitdir
-    if gitdir and gitdir.exists():
-        try:
-            for root, _, files in os.walk(gitdir):
-                for f in files:
-                    fp = os.path.join(root, f)
-                    if os.path.getmtime(fp) > cutoff:
-                        return True
-        except OSError:
-            pass
+    def unreadable(err: OSError) -> None:
+        raise err
 
-    # Check wt mtime
     try:
+        if gitdir and gitdir.exists():
+            for root, _, files in os.walk(gitdir, onerror=unreadable):
+                for f in files:
+                    if os.path.getmtime(os.path.join(root, f)) > cutoff:
+                        return True
         if os.path.getmtime(wt) > cutoff:
             return True
     except OSError:
-        pass
+        return True
 
     return False
 

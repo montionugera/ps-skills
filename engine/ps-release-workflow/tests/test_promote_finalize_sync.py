@@ -168,3 +168,65 @@ def test_finalize_release_state_noop_when_no_release_json(tmp_path: Path):
     wt.mkdir()
     _git(wt, "init")
     assert _finalize_release_state(wt, "1.1") is False
+
+
+def _record_gc(monkeypatch, result=None, exc=None):
+    from scripts import promote_release
+    calls = []
+
+    def fake(repo, **kwargs):
+        calls.append(kwargs)
+        if exc:
+            raise exc
+        return result
+    monkeypatch.setattr(promote_release, "run_gc_apply", fake)
+    return calls
+
+
+def test_cleanup_runs_safe_gc_after_unfreeze_on_direct_path(tmp_path: Path, monkeypatch):
+    """AC-6: cleanup reclaims older worktrees once the freeze lifts, never with force."""
+    from lib.release_freeze import is_release_frozen
+    repo = tmp_path / "repo"
+    _opt_in_repo(repo, in_progress=True)
+    gc_result = {"removed": ["F-001-old"], "skipped": [], "failed": []}
+    calls = _record_gc(monkeypatch, result=gc_result)
+
+    result = cleanup(repo, version="1.1")
+
+    assert calls == [{"force": False, "idle_window_hours": 24.0, "quiet": True}]
+    assert result["gc"] == gc_result
+    assert not is_release_frozen(repo)
+
+
+def test_cleanup_runs_safe_gc_on_protected_branch_pr_path(tmp_path: Path, monkeypatch):
+    from scripts import promote_release
+    origin = tmp_path / "origin.git"
+    _git(tmp_path, "init", "--bare", str(origin))
+    repo = tmp_path / "repo"
+    _opt_in_repo(repo, in_progress=True)
+    _git(repo, "remote", "add", "origin", str(origin))
+    _git(repo, "push", "-u", "origin", "main")
+    hook = origin / "hooks" / "pre-receive"
+    hook.write_text("#!/bin/sh\necho 'GH006: Protected branch update failed' >&2\nexit 1\n")
+    hook.chmod(0o755)
+    finalized = []
+    monkeypatch.setattr(promote_release, "_finalize_via_pr", lambda *a, **k: finalized.append(a))
+    calls = _record_gc(monkeypatch, result={"removed": [], "skipped": [], "failed": []})
+
+    result = cleanup(repo, version="1.1", gh_runner=_gh_no_pr)
+
+    assert finalized
+    assert calls == [{"force": False, "idle_window_hours": 24.0, "quiet": True}]
+    assert result["ok"] and "gc" in result
+
+
+def test_cleanup_never_fails_a_promote_on_gc_error(tmp_path: Path, monkeypatch, capsys):
+    repo = tmp_path / "repo"
+    _opt_in_repo(repo, in_progress=True)
+    _record_gc(monkeypatch, exc=RuntimeError("lsof exploded"))
+
+    result = cleanup(repo, version="1.1")
+
+    assert result["ok"] is True
+    assert result["gc"]["error"] == "lsof exploded"
+    assert "post-promote gc skipped" in capsys.readouterr().err
