@@ -662,3 +662,178 @@ def test_lock_check_fails_closed(tmp_path: Path, monkeypatch, capsys):
     monkeypatch.setattr(worktree_gc, "git_run", lambda *a, **kw: subprocess.CompletedProcess(a, 128, "", "fatal"))
     assert worktree_gc.is_worktree_locked(tmp_path, tmp_path / "wt") is True
     assert "lock check failed" in capsys.readouterr().err
+
+
+def test_identical_caps_stay_16_and_64_mib():
+    assert worktree_gc.IDENTICAL_MAX_FILE_BYTES == 16 * 1024 * 1024
+    assert worktree_gc.IDENTICAL_MAX_TOTAL_BYTES == 64 * 1024 * 1024
+
+
+def test_s5_unique_secrets_release_only_and_oversized_files_fail_closed(
+    tmp_repo_with_release: Path, fixed_owner: str
+):
+    """AC-1: a 1-byte diff, a file missing in main, a file that matches only _release,
+    or an identical file over 16 MiB all keep the worktree."""
+    repo = tmp_repo_with_release
+    names = (".local.env", ".env", "Local.xcconfig", ".npmrc", "big.bin")
+    wt = _prepare_shipped_worktree(repo, fixed_owner, "S5 AC-1", "\n".join(names) + "\n")
+    rel_wt = repo / ".claude" / "worktrees" / "_release"
+    for name in names[:4]:
+        (repo / name).write_text(f"{name}=1\n")
+        (wt / name).write_text(f"{name}=1\n")
+    ok, reason = removable(repo, wt, skip_liveness=True)
+    assert ok, reason
+
+    for name in names[:4]:
+        (wt / name).write_text(f"{name}=2\n")
+        assert removable(repo, wt, skip_liveness=True) == (False, f"S5: non-allowlisted ignored file present: {name}")
+        (wt / name).write_text(f"{name}=1\n")
+
+        (repo / name).unlink()
+        (rel_wt / name).write_text(f"{name}=1\n")
+        assert removable(repo, wt, skip_liveness=True) == (False, f"S5: non-allowlisted ignored file present: {name}")
+        (rel_wt / name).unlink()
+        (repo / name).write_text(f"{name}=1\n")
+
+    big = b"\0" * (16 * 1024 * 1024 + 1)
+    (repo / "big.bin").write_bytes(big)
+    (wt / "big.bin").write_bytes(big)
+    assert removable(repo, wt, skip_liveness=True) == (False, "S5: non-allowlisted ignored file present: big.bin")
+
+
+def _ext(tmp_path: Path) -> Path:
+    ext = tmp_path / "ext"
+    ext.mkdir(exist_ok=True)
+    (ext / "data").write_text("outside\n")
+    return ext
+
+
+@pytest.mark.parametrize("rel", ["node_modules", ".venv", ".docker-data", "graft", "AGENTS.md"])
+def test_s5_symlinked_allowlist_entry_fails_closed(tmp_path: Path, rel):
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    (wt / rel).symlink_to(_ext(tmp_path))
+    assert worktree_gc.is_ignored_entry_allowlisted(wt, rel) is False
+    assert worktree_gc.is_ignored_entry_allowlisted(wt, rel + "/") is False
+
+
+def test_s5_allowlist_entry_under_symlinked_parent_fails_closed(tmp_path: Path):
+    wt = tmp_path / "wt"
+    (wt / "apps").mkdir(parents=True)
+    ext = _ext(tmp_path)
+    (ext / "node_modules").mkdir()
+    (wt / "apps" / "web").symlink_to(ext)
+    assert worktree_gc.is_ignored_entry_allowlisted(wt, "apps/web/node_modules/") is False
+
+
+@pytest.mark.parametrize("rel", [".docker-data", ".claude/state"])
+def test_s5_internal_symlink_in_state_dirs_fails_closed(tmp_path: Path, rel):
+    wt = tmp_path / "wt"
+    (wt / rel / "db").mkdir(parents=True)
+    (wt / rel / "db" / "pg.data").write_text("rows\n")
+    assert worktree_gc.is_ignored_entry_allowlisted(wt, rel + "/") is True
+    (wt / rel / "db" / "link").symlink_to(_ext(tmp_path))
+    assert worktree_gc.is_ignored_entry_allowlisted(wt, rel + "/") is False
+
+
+def test_s5_real_pnpm_node_modules_and_venv_with_internal_symlinks_pass(tmp_path: Path):
+    wt = tmp_path / "wt"
+    (wt / "node_modules" / ".pnpm" / "pkg@1.0.0" / "node_modules" / "pkg").mkdir(parents=True)
+    (wt / "node_modules" / "pkg").symlink_to(".pnpm/pkg@1.0.0/node_modules/pkg")
+    (wt / "apps" / "web" / "node_modules").mkdir(parents=True)
+    (wt / "apps" / "web" / "node_modules" / "pkg").symlink_to(wt / "node_modules" / "pkg")
+    (wt / ".venv" / "bin").mkdir(parents=True)
+    (wt / ".venv" / "bin" / "python").symlink_to("/usr/bin/python3")
+    for rel in ("node_modules/", "apps/web/node_modules/", ".venv/"):
+        assert worktree_gc.is_ignored_entry_allowlisted(wt, rel) is True, rel
+
+
+def test_contained_path_rejects_special_files_traversal_and_self(tmp_path: Path):
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    os.mkfifo(wt / "pipe")
+    (wt / "f").write_text("x")
+    assert worktree_gc._contained_non_symlink_path(wt, "pipe") == wt / "pipe"
+    assert worktree_gc._contained_non_symlink_path(wt, "missing") is None
+    assert worktree_gc._contained_non_symlink_path(wt, "../wt/f") is None
+    assert worktree_gc._contained_non_symlink_path(wt, "f/child") is None
+    assert worktree_gc._contained_files_identical(wt, wt, ("pipe",)) == (False, 0)
+    (wt / "sub").symlink_to(tmp_path)
+    with pytest.raises(OSError):
+        worktree_gc._open_beneath(wt, ("sub", "wt", "f"))
+    assert worktree_gc._tree_identical_to_repo(wt, wt, "f") is False
+
+
+def test_s5_docker_data_passes_only_when_real_and_symlink_free(tmp_repo_with_release: Path, fixed_owner: str):
+    """AC-4 (S5 half): a real .docker-data/ in a clean shipped worktree is regenerable."""
+    repo = tmp_repo_with_release
+    wt = _prepare_shipped_worktree(repo, fixed_owner, "S5 docker-data", "/.docker-data\n")
+    (wt / ".docker-data" / "pg").mkdir(parents=True)
+    (wt / ".docker-data" / "pg" / "base.dat").write_bytes(b"\x00\x01")
+    ok, reason = removable(repo, wt, skip_liveness=True)
+    assert ok, reason
+
+    (wt / ".docker-data" / "pg" / "escape").symlink_to(repo)
+    ok, reason = removable(repo, wt, skip_liveness=True)
+    assert not ok and reason.startswith("S5:") and ".docker-data" in reason
+    (wt / ".docker-data" / "pg" / "escape").unlink()
+
+    (wt / "scratch.txt").write_text("dirty")
+    assert removable(repo, wt, skip_liveness=True)[1].startswith("S4:")
+
+
+def test_l2_queries_stopped_containers_too(tmp_path: Path, monkeypatch):
+    """AC-4 (L2 half): a stopped container (listed only by `docker ps -a`) still blocks."""
+    wt = tmp_path / "wt"
+    (wt / ".docker-data").mkdir(parents=True)
+    seen = []
+
+    def fake_run(cmd, **kwargs):
+        seen.append(cmd)
+        if cmd[1] == "ps":
+            return subprocess.CompletedProcess(cmd, 0, stdout="stopped1\n" if "-a" in cmd else "", stderr="")
+        return subprocess.CompletedProcess(cmd, 0, stdout=f"{(wt / '.docker-data').resolve()}\n", stderr="")
+
+    monkeypatch.setattr(worktree_gc.subprocess, "run", fake_run)
+    assert worktree_gc.is_container_mounting(wt) is True
+    assert seen[0] == ["docker", "ps", "-a", "-q"]
+
+
+@pytest.mark.parametrize("ps", [
+    FileNotFoundError("docker"),
+    (1, "", "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?"),
+])
+def test_docker_down_or_missing_keeps_worktree_with_docker_data(tmp_path: Path, monkeypatch, ps):
+    """Docker off hides the stopped container that owns .docker-data, so L2 fails closed."""
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    _fake_docker(monkeypatch, ps=ps)
+    assert worktree_gc.is_container_mounting(wt) is False
+    (wt / ".docker-data").mkdir()
+    assert worktree_gc.is_container_mounting(wt) is True
+
+
+def test_s5_docker_data_under_another_allowlisted_dir_still_needs_no_symlink(tmp_path: Path):
+    wt = tmp_path / "wt"
+    (wt / "build" / ".docker-data").mkdir(parents=True)
+    assert worktree_gc.is_ignored_entry_allowlisted(wt, "build/.docker-data/") is True
+    (wt / "build" / ".docker-data" / "link").symlink_to(_ext(tmp_path))
+    assert worktree_gc.is_ignored_entry_allowlisted(wt, "build/.docker-data/") is False
+
+
+def test_l3_unreadable_gitdir_counts_as_recent(tmp_path: Path):
+    import time
+    if os.geteuid() == 0:
+        pytest.skip("root ignores directory modes")
+    wt, gitdir = tmp_path / "wt", tmp_path / "gitdir"
+    (gitdir / "locked").mkdir(parents=True)
+    old = time.time() - 48 * 3600
+    for p in (wt, gitdir / "locked", gitdir):
+        p.mkdir(exist_ok=True)
+        os.utime(p, (old, old))
+    assert worktree_gc.is_modified_recently(wt, gitdir, 3600) is False
+    (gitdir / "locked").chmod(0)
+    try:
+        assert worktree_gc.is_modified_recently(wt, gitdir, 3600) is True
+    finally:
+        (gitdir / "locked").chmod(0o755)

@@ -593,10 +593,11 @@ def test_promote_auto_cleanup_archives_refined_backlog(tmp_repo_with_release: Pa
 
 def test_promote_auto_cleanup_removes_feature_worktree(tmp_repo_with_release: Path, fixed_owner: str):
     feat = _setup_and_ship_feature(tmp_repo_with_release, fixed_owner)
-    promote_release(tmp_repo_with_release, run_gate2=False, run_deploy=False, push=False, use_pr=False)
+    result = promote_release(tmp_repo_with_release, run_gate2=False, run_deploy=False, push=False, use_pr=False)
     wt = tmp_repo_with_release / ".claude" / "worktrees"
     feature_wts = [d for d in wt.iterdir() if d.name.startswith(feat["id"])]
     assert feature_wts == []
+    assert set(result["gc"]) >= {"removed", "skipped", "failed"}
 
 
 def test_promote_clears_release_in_progress(tmp_repo_with_release: Path, fixed_owner: str):

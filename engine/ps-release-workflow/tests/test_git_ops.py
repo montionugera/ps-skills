@@ -271,3 +271,118 @@ def test_seed_warns_instead_of_failing_when_a_secret_cannot_be_removed(
         for ro in (tmp_repo / "sub" / "ro", wt_path / "sub" / "ro"):
             if ro.exists():
                 ro.chmod(0o755)
+
+
+def _macho(filetype: int, magic: bytes = b"\xcf\xfa\xed\xfe", order: str = "little") -> bytes:
+    return magic + b"\0" * 8 + filetype.to_bytes(4, order) + b"\0" * 48
+
+
+def _elf(e_type: int) -> bytes:
+    return b"\x7fELF\x02\x01" + b"\0" * 10 + e_type.to_bytes(2, "little") + b"\0" * 46
+
+
+def _fat(slice_bytes: bytes) -> bytes:
+    return b"\xca\xfe\xba\xbe" + (1).to_bytes(4, "big") + b"\0" * 8 + (64).to_bytes(4, "big") + b"\0" * 44 + slice_bytes
+
+
+_MACHO = _macho(2)
+_BINARIES = {  # rel path -> (bytes, mode, stripped?)
+    "joy-companion": (_MACHO, 0o755, True),
+    "runner/joy-runner": (_elf(2), 0o755, True),
+    "server": (_macho(2, b"\xfe\xed\xfa\xcf", "big"), 0o755, True),
+    "pie": (_elf(3), 0o755, True),
+    "universal": (_fat(_MACHO), 0o755, True),
+    "ignored-bin/app": (_MACHO, 0o755, False),
+    "Pods/SwiftLint/swiftlint": (_MACHO, 0o755, False),
+    "ignored-bin/lib.dylib": (_macho(6), 0o755, False),
+    "ignored-bin/obj.o": (_macho(1), 0o644, False),
+    "ignored-bin/libgd.so": (_elf(3), 0o755, False),
+    "ignored-bin/universal.dylib": (_fat(_macho(6)), 0o755, False),
+    "ignored-bin/Foo.class": (b"\xca\xfe\xba\xbe\x00\x00\x00\x34" + b"\0" * 56, 0o755, False),
+    "ignored-bin/Bar.class": (b"\xca\xfe\xba\xbe\x00\x00\x00\x34" + b"\0" * 56, 0o644, False),
+    "ignored-bin/run.sh": (b"#!/bin/sh\necho hi\n", 0o755, False),
+    "ignored-bin/config.json": (b"{}\n", 0o644, False),
+    ".env": (b"KEY=1\n", 0o600, False),
+    "node_modules/esbuild/bin/esbuild": (_elf(2), 0o755, False),
+    "target/debug/app": (_MACHO, 0o755, False),
+    "vendor/tool": (_MACHO, 0o755, False),
+}
+
+
+def _repo_with_binaries(repo: Path) -> None:
+    (repo / "runner").mkdir()
+    (repo / "runner" / "main.go").write_text("package main\n")
+    (repo / "tracked-tool").write_bytes(_MACHO)
+    (repo / ".gitignore").write_text(
+        "node_modules/\ntarget/\nvendor/\nignored-bin/\nPods/\n.docker-data/\njoy-companion\nrunner/joy-runner\n"
+        "server\npie\nuniversal\n.env\nlink-bin\n"
+    )
+    subprocess.run(["git", "add", "-f", ".gitignore", "runner/main.go", "tracked-tool"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "tracked"], cwd=repo, check=True)
+    for rel, (data, mode, _) in _BINARIES.items():
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_bytes(data)
+        (repo / rel).chmod(mode)
+    (repo / ".docker-data" / "pg").mkdir(parents=True)
+    (repo / ".docker-data" / "pg" / "base.dat").write_bytes(b"rows")
+
+
+def _assert_binaries_stripped(wt_path: Path) -> None:
+    left = {rel for rel, (_, _, strip) in _BINARIES.items() if strip and (wt_path / rel).exists()}
+    assert left == set()
+    for rel, (data, _, strip) in _BINARIES.items():
+        if not strip:
+            assert (wt_path / rel).read_bytes() == data, rel
+    assert not (wt_path / ".docker-data").exists()
+    assert (wt_path / "tracked-tool").read_bytes() == _MACHO
+    assert (wt_path / "runner" / "main.go").is_file()
+
+
+def test_strip_removes_ignored_native_binaries_and_docker_data_only(tmp_repo: Path):
+    from lib.git_ops import _strip_copied_secrets
+    _repo_with_binaries(tmp_repo)
+    (tmp_repo / "link-bin").symlink_to("tracked-tool")
+    _strip_copied_secrets(tmp_repo)
+    _assert_binaries_stripped(tmp_repo)
+    assert (tmp_repo / "link-bin").is_symlink()
+
+
+def test_seed_never_leaves_root_or_subpath_binaries_in_new_worktree(tmp_repo: Path, tmp_path: Path, monkeypatch):
+    _repo_with_binaries(tmp_repo)
+    _stub_wt(tmp_path, monkeypatch)
+    wt_path = tmp_repo.parent / "wt-bin"
+    add_worktree_new_branch(tmp_repo, wt_path, "feat/bin", "main")
+    _assert_binaries_stripped(wt_path)
+    assert (tmp_repo / "joy-companion").read_bytes() == _MACHO
+
+
+def test_wt_default_excludes_cover_docker_data():
+    from lib.git_ops import _WT_DEFAULT_EXCLUDES
+    assert '".docker-data/"' in _WT_DEFAULT_EXCLUDES
+
+
+@pytest.mark.parametrize("name, data, mode, expected", [
+    ("app", _MACHO, 0o755, True),
+    ("app-be", _macho(2, b"\xfe\xed\xfa\xcf", "big"), 0o644, True),
+    ("go-bin", _elf(2), 0o644, True),
+    ("pie", _elf(3), 0o755, True),
+    ("fat", _fat(_MACHO), 0o755, True),
+    ("fat-noexec", _fat(_MACHO), 0o644, False),
+    ("lib.dylib", _macho(6), 0o755, False),
+    ("obj.o", _macho(1), 0o644, False),
+    ("libgd.so", _elf(3), 0o755, False),
+    ("pie-noexec", _elf(3), 0o644, False),
+    ("fat.dylib", _fat(_macho(6)), 0o755, False),
+    ("Foo.class", b"\xca\xfe\xba\xbe\x00\x00\x00\x34" + b"\0" * 56, 0o755, False),
+    ("run.sh", b"#!/bin/sh\n", 0o755, False),
+    ("short", b"\x7fEL", 0o755, False),
+])
+def test_is_native_binary_only_matches_executables(tmp_path: Path, name, data, mode, expected):
+    from lib.git_ops import _is_native_binary
+    p = tmp_path / name
+    p.write_bytes(data)
+    p.chmod(mode)
+    assert _is_native_binary(p) is expected
+    link = tmp_path / f"{name}-link"
+    link.symlink_to(p)
+    assert _is_native_binary(link) is False

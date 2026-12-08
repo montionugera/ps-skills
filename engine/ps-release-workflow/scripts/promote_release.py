@@ -31,6 +31,7 @@ from lib.git_ops import (
     delete_branch_local, delete_branch_remote, push, remove_worktree,
 )
 from lib.hooks import resolve_hook
+from scripts.gc_worktrees import run_gc_apply
 from lib.main_sync import (
     MainSyncConflictError, missing_main_commits, resolve_main_ref, sync_main_into_release,
 )
@@ -769,6 +770,7 @@ def _promote_release(
         # merged state is known by construction.
         cleaned = cleanup(repo, version=version, gh_runner=gh_runner, verify_pr=False)
         result["unverified"] = cleaned.get("unverified", [])
+        result["gc"] = cleaned.get("gc")
         result["cleaned_up"] = True
         return result
 
@@ -789,12 +791,13 @@ def _promote_release(
         from lib.git_ops import push as push_fn
         push_fn(repo, "main")
 
-    unverified: list[str] = []
+    cleaned: dict = {}
     if not keep:
         # verify_pr=False: --direct never opened a PR for this release.
-        unverified = cleanup(repo, version=version, verify_pr=False).get("unverified", [])
+        cleaned = cleanup(repo, version=version, verify_pr=False)
 
-    return {"ok": True, "version": version, "mode": "direct", "unverified": unverified}
+    return {"ok": True, "version": version, "mode": "direct", "unverified": cleaned.get("unverified", []),
+            "gc": cleaned.get("gc")}
 
 
 def _remote_branch_head(repo: Path, branch: str) -> str | None:
@@ -1164,7 +1167,8 @@ def cleanup(repo: Path, version: str, *, gh_runner=subprocess.run,
                     _finalize_via_pr(repo, version, gh_runner)
                     unfreeze_release(repo, version)
                     return {"ok": True, "version": version,
-                            "stranded": [e["id"] for e in stranded], "unverified": unverified}
+                            "stranded": [e["id"] for e in stranded], "unverified": unverified,
+                            "gc": _post_promote_gc(repo)}
                 raise Gate2FailedError(
                     f"finalize push to origin/main failed: {e}\n"
                     f"origin/main moved under us. Reconcile with:\n"
@@ -1174,7 +1178,16 @@ def cleanup(repo: Path, version: str, *, gh_runner=subprocess.run,
 
     unfreeze_release(repo, version)
     return {"ok": True, "version": version, "stranded": [e["id"] for e in stranded],
-            "unverified": unverified}
+            "unverified": unverified, "gc": _post_promote_gc(repo)}
+
+
+def _post_promote_gc(repo: Path) -> dict:
+    """Reclaim older shipped worktrees that waited out the freeze. Never --force, never fails the promote."""
+    try:
+        return run_gc_apply(repo, force=False, idle_window_hours=24.0, quiet=True)
+    except Exception as e:
+        print(f"⚠️ post-promote gc skipped: {type(e).__name__}: {e}", file=sys.stderr)
+        return {"removed": [], "skipped": [], "failed": [], "error": str(e)}
 
 
 def _build_parser():

@@ -225,3 +225,70 @@ def test_gc_force_never_overrides_non_overridable_check_on_dirty_worktree(
     assert "FORCED" not in out and "Removed worktree" not in out
     assert "KEEP" in out and reason in out
     assert wt.is_dir()
+
+
+def _backdate(wt: Path, hours: float = 48.0) -> None:
+    import os, time
+    # Work files first, then one status to refresh the index's stat cache, then the gitdir:
+    # an idle tree has an index newer than its files, so git status leaves the index alone.
+    for top, age in ((wt, hours + 1), (worktree_gc.get_worktree_gitdir(wt), hours)):
+        if age == hours:
+            subprocess.run(["git", "status", "--porcelain"], cwd=wt, check=True, capture_output=True)
+        old = time.time() - age * 3600
+        for root, dirs, files in os.walk(top, topdown=False):
+            for name in files + dirs:
+                os.utime(os.path.join(root, name), (old, old), follow_symlinks=False)
+        os.utime(top, (old, old))
+
+
+def test_gc_apply_rechecks_idle_window_inside_lock(tmp_repo_with_release: Path, fixed_owner: str, monkeypatch, capsys):
+    """AC-5: a worktree touched between the scan and the lock is kept (L3), unless --force."""
+    feat, wt = _setup_shipped_worktree(tmp_repo_with_release, fixed_owner)
+    monkeypatch.setattr(worktree_gc, "liveness_refusal", lambda p, **kw: None)
+    monkeypatch.setattr(gc_mod, "liveness_refusal", lambda p, **kw: None)
+    items = collect_worktree_status(tmp_repo_with_release, idle_window_hours=0)
+    assert [i["verdict"] for i in items] == ["remove"]
+
+    result = gc_mod.run_gc_apply(tmp_repo_with_release, idle_window_hours=24.0, items=items, quiet=True)
+    assert result["removed"] == []
+    assert result["failed"][0]["reason"].startswith("L3:")
+    assert wt.is_dir()
+
+    result = gc_mod.run_gc_apply(tmp_repo_with_release, force=True, idle_window_hours=24.0, items=items, quiet=True)
+    assert result["removed"] == [wt.name]
+    assert not wt.exists()
+
+
+def test_gc_apply_force_cannot_bypass_l2_inside_lock(tmp_repo_with_release: Path, fixed_owner: str, monkeypatch):
+    feat, wt = _setup_shipped_worktree(tmp_repo_with_release, fixed_owner)
+    items = collect_worktree_status(tmp_repo_with_release, idle_window_hours=0)
+    monkeypatch.setattr(gc_mod, "liveness_refusal", lambda p, **kw: worktree_gc.L2_REASON)
+    result = gc_mod.run_gc_apply(tmp_repo_with_release, force=True, idle_window_hours=24.0, items=items, quiet=True)
+    assert result["failed"] == [{"name": wt.name, "reason": worktree_gc.L2_REASON}]
+    assert wt.is_dir()
+
+
+def test_run_gc_apply_reclaims_idle_shipped_worktree_without_force(
+    tmp_repo_with_release: Path, fixed_owner: str, monkeypatch
+):
+    """AC-6 (reclaim half): an old, idle, clean shipped worktree goes with the default 24h window."""
+    feat, wt = _setup_shipped_worktree(tmp_repo_with_release, fixed_owner)
+    monkeypatch.setattr(worktree_gc, "liveness_refusal", lambda p, **kw: None)
+    monkeypatch.setattr(gc_mod, "liveness_refusal", lambda p, **kw: None)
+    _backdate(wt)
+    result = gc_mod.run_gc_apply(tmp_repo_with_release, quiet=True)
+    assert result["removed"] == [wt.name], result
+    assert not wt.exists()
+
+
+def test_run_gc_apply_records_a_mid_loop_error_and_keeps_going(tmp_repo_with_release: Path, fixed_owner: str, monkeypatch):
+    feat, wt = _setup_shipped_worktree(tmp_repo_with_release, fixed_owner)
+    items = collect_worktree_status(tmp_repo_with_release, idle_window_hours=0)
+    ghost = dict(items[0], name="ghost", path=str(wt.parent / "ghost"), feature=None)
+
+    def boom(p, **kw):
+        raise OSError("lock dir vanished")
+    monkeypatch.setattr(gc_mod, "liveness_refusal", boom)
+    result = gc_mod.run_gc_apply(tmp_repo_with_release, idle_window_hours=0, items=items + [ghost], quiet=True)
+    assert result["failed"] == [{"name": wt.name, "reason": "OSError: lock dir vanished"}]
+    assert wt.is_dir()
