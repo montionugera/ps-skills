@@ -366,3 +366,30 @@ def test_claim_reconcile_prunes_claude_state_and_empty_dir_but_keeps_symlinked_s
     assert symlink_dup.is_dir(), "duplicate with symlinked .claude/state must NOT be deleted"
     err = capsys.readouterr().err
     assert "non-allowlisted ignored file present: .claude/state" in err
+
+
+def test_claim_reconcile_prunes_identical_env_duplicate_and_keeps_modified_env(
+    tmp_repo_with_release: Path, fixed_owner: str, capsys
+) -> None:
+    repo = tmp_repo_with_release
+    (repo / ".gitignore").write_text(".env\n")
+    subprocess.run(["git", "add", ".gitignore"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "--no-verify", "-m", "add gitignore"], cwd=repo, check=True, capture_output=True)
+    (repo / ".env").write_text("API=root\n")
+
+    feats = _setup_features(repo, ["Alpha", "Beta"])
+    claim_feature(repo, feats[0]["id"], owner=fixed_owner)
+
+    same_dup = _add_duplicate_worktree(repo, f"{feats[0]['id']}-same-env", "dup/same-env", base="main")
+    (same_dup / ".env").write_text("API=root\n")
+
+    diff_dup = _add_duplicate_worktree(repo, f"{feats[0]['id']}-diff-env", "dup/diff-env", base="main")
+    (diff_dup / ".env").write_text("API=modified-in-wt\n")
+
+    claim_feature(repo, feats[1]["id"], owner=fixed_owner)
+
+    assert not same_dup.exists(), "duplicate with byte-identical .env copy from main may be pruned"
+    assert diff_dup.is_dir(), "duplicate with modified .env must NOT be deleted"
+    err = capsys.readouterr().err
+    assert diff_dup.name in err
+    assert ".env" in err

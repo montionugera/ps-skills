@@ -5,6 +5,7 @@ Implements safety checks S1–S8 and liveness checks L1–L3 per Thinker archite
 import fnmatch
 import json
 import os
+import stat
 import subprocess
 import sys
 import time
@@ -67,6 +68,133 @@ DEFAULT_ALLOWLIST = {
 
 L1_REASON = "L1: an active process has its current working directory inside worktree"
 L2_REASON = "L2: an active container mounts this worktree"
+
+IDENTICAL_MAX_FILE_BYTES = 16 * 1024 * 1024
+IDENTICAL_MAX_TOTAL_BYTES = 64 * 1024 * 1024
+IDENTICAL_MAX_DIR_FILES = 500
+IDENTICAL_MAX_DIR_ENTRIES = 1000
+IDENTICAL_MAX_DIR_DEPTH = 32
+_COMPARE_CHUNK_BYTES = 65536
+
+
+def _files_byte_identical(
+    wt_file: Path, repo_file: Path, *, max_file_bytes: int = IDENTICAL_MAX_FILE_BYTES
+) -> Tuple[bool, int]:
+    """Return (True, size_bytes) iff both paths are real non-symlink regular files with
+    identical bytes and size <= max_file_bytes. Uses O_NOFOLLOW|O_NONBLOCK + fstat to
+    defend against symlink/FIFO TOCTOU swaps. Never logs file contents."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    wt_fd = -1
+    repo_fd = -1
+    try:
+        wt_fd = os.open(wt_file, flags)
+        repo_fd = os.open(repo_file, flags)
+        wt_st = os.fstat(wt_fd)
+        repo_st = os.fstat(repo_fd)
+        if not stat.S_ISREG(wt_st.st_mode) or not stat.S_ISREG(repo_st.st_mode):
+            return False, 0
+        if wt_st.st_size != repo_st.st_size or wt_st.st_size > max_file_bytes:
+            return False, 0
+        if (wt_st.st_dev, wt_st.st_ino) == (repo_st.st_dev, repo_st.st_ino):
+            if wt_st.st_nlink < 2:
+                return False, 0
+            return True, wt_st.st_size
+        expected = wt_st.st_size
+        wt_read = 0
+        repo_read = 0
+        while True:
+            wt_chunk = os.read(wt_fd, _COMPARE_CHUNK_BYTES)
+            repo_chunk = os.read(repo_fd, _COMPARE_CHUNK_BYTES)
+            wt_read += len(wt_chunk)
+            repo_read += len(repo_chunk)
+            if wt_chunk != repo_chunk:
+                return False, 0
+            if not wt_chunk:
+                break
+            if wt_read > expected or repo_read > expected:
+                return False, 0
+        if wt_read != expected or repo_read != expected:
+            return False, 0
+        return True, expected
+    except OSError:
+        return False, 0
+    finally:
+        if wt_fd >= 0:
+            try:
+                os.close(wt_fd)
+            except OSError:
+                pass
+        if repo_fd >= 0:
+            try:
+                os.close(repo_fd)
+            except OSError:
+                pass
+
+
+def _tree_identical_to_repo(wt: Path, repo: Path, norm_rel: str) -> bool:
+    """Return True iff every regular file under `wt / norm_rel` has an identical regular
+    counterpart at `repo / norm_rel` (within strict containment, symlink, depth, entry,
+    file-count, and byte caps). Fails closed on any mismatch, special file, or OSError."""
+    try:
+        if wt.resolve() == repo.resolve():
+            return False
+        wt_root = _contained_non_symlink_path(wt, norm_rel)
+        repo_root = _contained_non_symlink_path(repo, norm_rel)
+        if wt_root is None or repo_root is None:
+            return False
+        wt_st = os.lstat(wt_root)
+        if stat.S_ISREG(wt_st.st_mode):
+            ok, _ = _files_byte_identical(wt_root, repo_root, max_file_bytes=IDENTICAL_MAX_FILE_BYTES)
+            return ok
+        if not stat.S_ISDIR(wt_st.st_mode):
+            return False
+        repo_st = os.lstat(repo_root)
+        if not stat.S_ISDIR(repo_st.st_mode):
+            return False
+
+        stack: list[tuple[Path, str, int]] = [(wt_root, norm_rel, 0)]
+        total_entries = 0
+        total_files = 0
+        total_bytes = 0
+        while stack:
+            cur_dir, cur_rel, depth = stack.pop()
+            if depth > IDENTICAL_MAX_DIR_DEPTH:
+                return False
+            with os.scandir(cur_dir) as it:
+                for entry in it:
+                    total_entries += 1
+                    if total_entries > IDENTICAL_MAX_DIR_ENTRIES:
+                        return False
+                    if entry.is_symlink():
+                        return False
+                    st = entry.stat(follow_symlinks=False)
+                    child_rel = f"{cur_rel}/{entry.name}"
+                    if stat.S_ISDIR(st.st_mode):
+                        if depth + 1 > IDENTICAL_MAX_DIR_DEPTH:
+                            return False
+                        stack.append((Path(entry.path), child_rel, depth + 1))
+                    elif stat.S_ISREG(st.st_mode):
+                        total_files += 1
+                        if total_files > IDENTICAL_MAX_DIR_FILES:
+                            return False
+                        if st.st_size > IDENTICAL_MAX_FILE_BYTES or total_bytes + st.st_size > IDENTICAL_MAX_TOTAL_BYTES:
+                            return False
+                        repo_file = _contained_non_symlink_path(repo, child_rel)
+                        if repo_file is None:
+                            return False
+                        ok, sz = _files_byte_identical(
+                            Path(entry.path), repo_file, max_file_bytes=IDENTICAL_MAX_FILE_BYTES
+                        )
+                        if not ok:
+                            return False
+                        total_bytes += sz
+                        if total_bytes > IDENTICAL_MAX_TOTAL_BYTES:
+                            return False
+                    else:
+                        return False
+        return True
+    except OSError:
+        return False
 
 
 def _contained_non_symlink_path(wt: Path, rel_path: str) -> Optional[Path]:
@@ -151,7 +279,11 @@ def list_ignored_entries(wt: Path) -> list[str]:
 
 
 def is_ignored_entry_allowlisted(
-    wt: Path, rel_path: str, allowlist: set[str] | frozenset[str] = DEFAULT_ALLOWLIST
+    wt: Path,
+    rel_path: str,
+    allowlist: set[str] | frozenset[str] = DEFAULT_ALLOWLIST,
+    *,
+    repo: Optional[Path] = None,
 ) -> bool:
     """Return True if git-ignored `rel_path` in `wt` is safe to discard (S5)."""
     norm_rel = rel_path.rstrip("/")
@@ -184,6 +316,9 @@ def is_ignored_entry_allowlisted(
                     return True
             except OSError:
                 return False
+
+    if repo is not None and _tree_identical_to_repo(wt, repo, norm_rel):
+        return True
     return False
 
 
@@ -496,7 +631,7 @@ def removable(
     # S5: Ignored files regenerable
     try:
         for rel_path in list_ignored_entries(wt):
-            if not is_ignored_entry_allowlisted(wt, rel_path, effective_allowlist):
+            if not is_ignored_entry_allowlisted(wt, rel_path, effective_allowlist, repo=repo):
                 return False, f"S5: non-allowlisted ignored file present: {rel_path}"
     except Exception as e:
         return False, f"S5: error checking ignored files: {e}"
