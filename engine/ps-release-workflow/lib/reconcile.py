@@ -229,7 +229,7 @@ def _check_duplicate_pruneable(
 
     try:
         for rel_path in list_ignored_entries(dup):
-            if not is_ignored_entry_allowlisted(dup, rel_path, DEFAULT_ALLOWLIST):
+            if not is_ignored_entry_allowlisted(dup, rel_path, DEFAULT_ALLOWLIST, repo=repo):
                 return False, f"non-allowlisted ignored file present: {rel_path}"
     except GitError:
         return False, "error checking ignored files"

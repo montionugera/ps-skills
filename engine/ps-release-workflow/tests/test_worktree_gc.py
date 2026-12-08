@@ -348,6 +348,133 @@ def test_s5_allowlists_claude_state_and_empty_ignored_dirs_only(tmp_repo_with_re
     assert ok, reason
 
 
+def test_s5_identical_to_main_file_dir_hardlink_and_adversarial_guards(
+    tmp_repo_with_release: Path, fixed_owner: str, monkeypatch
+):
+    """S5: ignored files/dirs byte-identical to main checkout pass (incl. hardlinks);
+    modified/missing-in-main/symlink/FIFO/self-repo/cap-breach entries fail closed."""
+    repo = tmp_repo_with_release
+    wt = _prepare_shipped_worktree(
+        repo,
+        fixed_owner,
+        "S5 identical to main",
+        (
+            ".env\n"
+            ".local.env\n"
+            "atelier/art-forge/out/\n"
+            "fifo.pipe\n"
+        ),
+    )
+
+    # 1. Byte-identical .env and .local.env pass S5
+    (repo / ".env").write_text("KEY=val\n")
+    (wt / ".env").write_text("KEY=val\n")
+    (repo / ".local.env").write_text("LOCAL=1\n")
+    (wt / ".local.env").write_text("LOCAL=1\n")
+    ok, reason = removable(repo, wt, skip_liveness=True)
+    assert ok, reason
+
+    # 2. Hardlinked .env (nlink >= 2) passes S5
+    (wt / ".env").unlink()
+    os.link(repo / ".env", wt / ".env")
+    ok, reason = removable(repo, wt, skip_liveness=True)
+    assert ok, reason
+    (wt / ".env").unlink()
+    (wt / ".env").write_text("KEY=val\n")
+
+    # 3. Ignored dir whose files are byte-identical subset of main (+ empty subdir) passes S5
+    (repo / "atelier" / "art-forge" / "out" / "control").mkdir(parents=True)
+    (repo / "atelier" / "art-forge" / "out" / "control" / "a.png").write_bytes(b"\x89PNG\x01\x02")
+    (repo / "atelier" / "art-forge" / "out" / "control" / "extra_in_main.png").write_bytes(b"main-only")
+    (wt / "atelier" / "art-forge" / "out" / "control").mkdir(parents=True)
+    (wt / "atelier" / "art-forge" / "out" / "control" / "a.png").write_bytes(b"\x89PNG\x01\x02")
+    (wt / "atelier" / "art-forge" / "out" / "empty_sub").mkdir()
+    ok, reason = removable(repo, wt, skip_liveness=True)
+    assert ok, reason
+
+    # 4. Modified by 1 byte in wt MUST fail S5
+    (wt / ".env").write_text("KEY=vaL\n")
+    ok, reason = removable(repo, wt, skip_liveness=True)
+    assert not ok and reason == "S5: non-allowlisted ignored file present: .env"
+    (wt / ".env").write_text("KEY=val\n")
+
+    # 5. Missing in main MUST fail S5
+    (repo / ".local.env").unlink()
+    ok, reason = removable(repo, wt, skip_liveness=True)
+    assert not ok and reason == "S5: non-allowlisted ignored file present: .local.env"
+    (repo / ".local.env").write_text("LOCAL=1\n")
+
+    # 6. Extra file in ignored dir missing in main MUST fail S5
+    (wt / "atelier" / "art-forge" / "out" / "control" / "new.png").write_bytes(b"new")
+    ok, reason = removable(repo, wt, skip_liveness=True)
+    assert not ok and reason == "S5: non-allowlisted ignored file present: atelier/art-forge/out/"
+    (wt / "atelier" / "art-forge" / "out" / "control" / "new.png").unlink()
+
+    # 7. Symlinked .env in wt pointing to main .env MUST fail S5
+    (wt / ".env").unlink()
+    (wt / ".env").symlink_to(repo / ".env")
+    ok, reason = removable(repo, wt, skip_liveness=True)
+    assert not ok and reason == "S5: non-allowlisted ignored file present: .env"
+    (wt / ".env").unlink()
+    (wt / ".env").write_text("KEY=val\n")
+
+    # 8. Main .env is a symlink MUST fail S5
+    real_env = repo / ".env.real"
+    real_env.write_text("KEY=val\n")
+    (repo / ".env").unlink()
+    (repo / ".env").symlink_to(real_env)
+    ok, reason = removable(repo, wt, skip_liveness=True)
+    assert not ok and reason == "S5: non-allowlisted ignored file present: .env"
+    (repo / ".env").unlink()
+    real_env.rename(repo / ".env")
+
+    # 9. FIFO (direct O_NONBLOCK path + inside ignored dir via scandir) MUST fail closed without hanging
+    os.mkfifo(wt / "fifo.pipe")
+    os.mkfifo(repo / "fifo.pipe")
+    assert worktree_gc._files_byte_identical(wt / "fifo.pipe", repo / "fifo.pipe") == (False, 0)
+    assert worktree_gc.is_ignored_entry_allowlisted(wt, "fifo.pipe", repo=repo) is False
+    (wt / "fifo.pipe").unlink()
+    (repo / "fifo.pipe").unlink()
+
+    os.mkfifo(wt / "atelier" / "art-forge" / "out" / "control" / "fifo.pipe")
+    ok, reason = removable(repo, wt, skip_liveness=True)
+    assert not ok and reason == "S5: non-allowlisted ignored file present: atelier/art-forge/out/"
+    (wt / "atelier" / "art-forge" / "out" / "control" / "fifo.pipe").unlink()
+
+    # 10. Direct repo == wt self-comparison MUST fail closed
+    assert worktree_gc.is_ignored_entry_allowlisted(wt, ".env", repo=wt) is False
+
+    # 11. Size, total-bytes, file-count, entry-count, and depth caps MUST fail closed
+    with monkeypatch.context() as mp:
+        mp.setattr(worktree_gc, "IDENTICAL_MAX_FILE_BYTES", 4)
+        ok, reason = removable(repo, wt, skip_liveness=True)
+        assert not ok and ".env" in reason
+
+    with monkeypatch.context() as mp:
+        mp.setattr(worktree_gc, "IDENTICAL_MAX_TOTAL_BYTES", 4)
+        ok, reason = removable(repo, wt, skip_liveness=True)
+        assert not ok and "atelier/art-forge/out/" in reason
+
+    with monkeypatch.context() as mp:
+        mp.setattr(worktree_gc, "IDENTICAL_MAX_DIR_FILES", 0)
+        ok, reason = removable(repo, wt, skip_liveness=True)
+        assert not ok and "atelier/art-forge/out/" in reason
+
+    with monkeypatch.context() as mp:
+        mp.setattr(worktree_gc, "IDENTICAL_MAX_DIR_ENTRIES", 1)
+        ok, reason = removable(repo, wt, skip_liveness=True)
+        assert not ok and "atelier/art-forge/out/" in reason
+
+    with monkeypatch.context() as mp:
+        mp.setattr(worktree_gc, "IDENTICAL_MAX_DIR_DEPTH", 0)
+        ok, reason = removable(repo, wt, skip_liveness=True)
+        assert not ok and "atelier/art-forge/out/" in reason
+
+    # Back to clean caps -> removable
+    ok, reason = removable(repo, wt, skip_liveness=True)
+    assert ok, reason
+
+
 def _fake_lsof(monkeypatch, stdout: str = "", returncode: int = 0, exc: Exception | None = None):
     def fake_run(cmd, **kwargs):
         assert cmd[0] == "lsof"
