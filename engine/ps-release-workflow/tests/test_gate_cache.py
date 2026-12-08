@@ -64,7 +64,8 @@ class Gate:
 
 @pytest.fixture
 def gate(tmp_repo: Path, tmp_path: Path, monkeypatch) -> Gate:
-    monkeypatch.delenv("PSRW_GATE_CACHE", raising=False)
+    for var in ("PSRW_GATE_CACHE", "PRECHECK_FULL", "PRECHECK_E2E_MODE", "PSRW_SKIP_E2E"):
+        monkeypatch.delenv(var, raising=False)
     return Gate(tmp_repo, tmp_path)
 
 
@@ -598,3 +599,73 @@ def test_sccache_env_never_mutates_the_callers_dict(tmp_path, sccache_bin):
     base = {"PATH": str(sccache_bin[0])}
     apply_sccache_env(base, cache_root=tmp_path)
     assert base == {"PATH": str(sccache_bin[0])}
+
+
+# ── gate-mode env-var key salting & PSRW_SKIP_E2E bypass ──────────────────────
+
+
+def test_precheck_full_does_not_hit_default_or_zero_pass(gate: Gate, clock, monkeypatch):
+    assert gate.run() == 0
+    assert gate.runs == 1
+
+    monkeypatch.setenv("PRECHECK_FULL", "0")
+    assert gate.run() == 0
+    assert gate.runs == 2
+
+    monkeypatch.setenv("PRECHECK_FULL", "1")
+    assert gate.run() == 0
+    assert gate.runs == 3, "PRECHECK_FULL=1 must not hit a default or PRECHECK_FULL=0 pass"
+
+    assert gate.run() == 0
+    assert gate.runs == 3, "identical PRECHECK_FULL=1 run on same tree should still hit"
+
+
+def test_precheck_e2e_mode_salts_cache_key(gate: Gate, clock, monkeypatch):
+    monkeypatch.setenv("PRECHECK_E2E_MODE", "scoped")
+    assert gate.run() == 0
+    assert gate.runs == 1
+
+    monkeypatch.setenv("PRECHECK_E2E_MODE", "full")
+    assert gate.run() == 0
+    assert gate.runs == 2, "PRECHECK_E2E_MODE=full must not hit a scoped pass"
+
+    monkeypatch.setenv("PRECHECK_E2E_MODE", " FULL ")
+    assert gate.run() == 0
+    assert gate.runs == 2, "whitespace/case differences normalize to the same key"
+
+    monkeypatch.setenv("PRECHECK_E2E_MODE", "skip")
+    assert gate.run() == 0
+    assert gate.runs == 3
+
+
+@pytest.mark.parametrize("val", ["1", "true", "YES", "on"])
+def test_psrw_skip_e2e_bypasses_and_never_writes_or_clobbers_cache(
+    gate: Gate, clock, monkeypatch, capsys, val
+):
+    monkeypatch.setenv("PSRW_SKIP_E2E", val)
+    assert gate.run() == 0
+    assert gate.runs == 1
+    assert not gate.state.exists(), "PSRW_SKIP_E2E must never write a PASS record"
+    assert "PSRW_SKIP_E2E" in capsys.readouterr().err
+
+    monkeypatch.delenv("PSRW_SKIP_E2E")
+    assert gate.run() == 0
+    assert gate.runs == 2
+    assert len(gate.records()) == 1
+
+    monkeypatch.setenv("PSRW_SKIP_E2E", val)
+    assert gate.run() == 0
+    assert gate.runs == 3, "PSRW_SKIP_E2E must not hit a cached PASS"
+    assert len(gate.records()) == 1
+
+    monkeypatch.delenv("PSRW_SKIP_E2E")
+    assert gate.run() == 0
+    assert gate.runs == 3, "earlier clean PASS record must remain intact"
+
+
+@pytest.mark.parametrize("val", ["0", "false", "no", "off", ""])
+def test_psrw_skip_e2e_off_values_allow_caching(gate: Gate, clock, monkeypatch, val):
+    monkeypatch.setenv("PSRW_SKIP_E2E", val)
+    assert gate.run() == 0
+    assert gate.run() == 0
+    assert gate.runs == 1
