@@ -35,6 +35,7 @@ def _isolate_gate_locks(tmp_path: Path, monkeypatch) -> None:
     runs this suite while `psrw promote` holds one of the two real slots; a test
     that ships or promotes would otherwise queue behind real gates.
     """
+    monkeypatch.delenv("PSRW_GATE_TIMING_LOGGED", raising=False)
     from lib import gate_lock
 
     monkeypatch.setattr(gate_lock, "LOCK_DIR", tmp_path / "_gate_locks")
