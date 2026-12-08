@@ -87,6 +87,7 @@ def commit_all(cwd: Path, message: str) -> None:
 
 _SECRET_AND_BUILD_EXCLUDES = (
     "secrets/", "*.prod", ".env*.prod", "*.key", "*.pem", "*secret*.json", ".build/", ".docker-data/",
+    "third_party/",
 )
 
 _MACHO_BYTEORDER = {
@@ -159,22 +160,31 @@ def _is_macho_executable(head: bytes) -> bool:
 
 
 def _is_native_binary(path: Path) -> bool:
-    """True for a regular, non-symlink compiled executable: thin Mach-O MH_EXECUTE, a fat
-    binary whose first slice is one, or ELF ET_EXEC / executable non-.so PIE. Libraries
-    (.dylib, .so, .o) and Java .class files (same 0xcafebabe magic as fat) are kept."""
+    """True for a regular, non-symlink compiled executable (see _is_native_binary_fd)."""
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError:
         return False
     try:
+        return _is_native_binary_fd(fd, path.name)
+    finally:
+        os.close(fd)
+
+
+def _is_native_binary_fd(fd: int, name: str) -> bool:
+    """True if the already-open `fd` is a regular compiled executable: thin Mach-O MH_EXECUTE,
+    a fat binary whose first slice is one, or ELF ET_EXEC / executable non-.so PIE. Libraries
+    (.dylib, .so, .o) and Java .class files (same 0xcafebabe magic as fat) are kept. The
+    caller owns `fd`; reading through it means no path is re-resolved after it was opened."""
+    try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             return False
-        head = os.read(fd, 20)
+        head = os.pread(fd, 20, 0)
         executable = bool(st.st_mode & 0o111)
         if head[:4] == b"\x7fELF" and len(head) >= 18:
             e_type = int.from_bytes(head[16:18], "little" if head[5] == 1 else "big")
-            return e_type == _ET_EXEC or (e_type == _ET_DYN and executable and ".so" not in path.name)
+            return e_type == _ET_EXEC or (e_type == _ET_DYN and executable and ".so" not in name)
         fat_order = _FAT_BYTEORDER.get(head[:4])
         if fat_order and executable and len(head) >= 20:
             slice_offset = int.from_bytes(head[16:20], fat_order)
@@ -182,8 +192,6 @@ def _is_native_binary(path: Path) -> bool:
         return _is_macho_executable(head)
     except OSError:
         return False
-    finally:
-        os.close(fd)
 
 
 def _warn_strip(path: object, err: object) -> None:

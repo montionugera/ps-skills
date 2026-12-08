@@ -1057,3 +1057,69 @@ def test_psrw_ship_from_a_shell_inside_the_worktree_tears_it_down(
     assert cp.returncode == 0, cp.stdout + cp.stderr
     assert f"Worktree {wt.name} removed." in cp.stdout, cp.stdout + cp.stderr
     assert not wt.exists()
+
+
+# ── L1: ship names the processes that keep a worktree alive ─────────────────────
+
+
+def _ship_main_with_sleeper(repo: Path, fixed_owner: str, monkeypatch, *flags: str) -> tuple[int, int, Path]:
+    import sys as _sys
+    feat, claim = _make_repo_with_open_release_and_claim(repo, fixed_owner)
+    wt = Path(claim["worktree"])
+    _commit_feature_file(wt)
+    monkeypatch.chdir(wt)
+    monkeypatch.setattr(_sys, "argv", ["ship_current_work_to_release.py", "--no-deploy", *flags])
+    proc = subprocess.Popen(["sleep", "30"], cwd=wt)
+    try:
+        return ship_mod.main(), proc.pid, wt
+    finally:
+        proc.kill()
+        proc.wait()
+
+
+@pytest.mark.skipif(shutil.which("lsof") is None, reason="needs lsof")
+@pytest.mark.parametrize("flags, refusal", [
+    ((), None),
+    ((), "S5: non-allowlisted ignored file present: .env"),
+    (("--keep-worktree",), None),
+])
+def test_ship_main_warns_with_surviving_pids_whenever_worktree_is_kept(
+    tmp_repo_with_release: Path, fixed_owner: str, monkeypatch, capsys, flags, refusal
+):
+    """AC-5: L1 refusal, an S4/S5 refusal masking a live process, and --keep-worktree all name it."""
+    if refusal:
+        monkeypatch.setattr(ship_mod, "teardown_worktree", lambda *a: (False, refusal))
+    rc, pid, wt = _ship_main_with_sleeper(tmp_repo_with_release, fixed_owner, monkeypatch, *flags)
+    assert rc == 0
+    assert wt.is_dir()
+    captured = capsys.readouterr()
+    assert f"sleep (pid={pid})" in captured.err
+    assert "⚠️  L1: processes still running" in captured.err
+    if not flags and not refusal:
+        assert f"kept: {L1_REASON}" in captured.out
+
+
+def test_ship_main_keep_worktree_without_other_processes_prints_no_l1_warning(
+    tmp_repo_with_release: Path, fixed_owner: str, monkeypatch, capsys
+):
+    monkeypatch.setattr(ship_mod, "list_running_processes_in", lambda wt, **kw: [])
+    assert _ship_main(tmp_repo_with_release, fixed_owner, monkeypatch, "--no-deploy", "--keep-worktree") == 0
+    assert "L1" not in capsys.readouterr().err
+
+
+def test_ship_main_l1_warning_crash_never_fails_a_merged_ship(
+    tmp_repo_with_release: Path, fixed_owner: str, monkeypatch, capsys
+):
+    def boom(wt, **kw):
+        raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "bad")
+    monkeypatch.setattr(ship_mod, "list_running_processes_in", boom)
+    assert _ship_main(tmp_repo_with_release, fixed_owner, monkeypatch, "--no-deploy", "--keep-worktree") == 0
+    assert "Could not list processes" in capsys.readouterr().err
+
+
+def test_ship_main_warns_when_lsof_cannot_list_processes(
+    tmp_repo_with_release: Path, fixed_owner: str, monkeypatch, capsys
+):
+    monkeypatch.setattr(ship_mod, "list_running_processes_in", lambda wt, **kw: None)
+    assert _ship_main(tmp_repo_with_release, fixed_owner, monkeypatch, "--no-deploy", "--keep-worktree") == 0
+    assert "Could not list processes" in capsys.readouterr().err
