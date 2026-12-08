@@ -265,3 +265,50 @@ def test_a_raising_gate_writes_no_repo_timing_row(tmp_repo):
     with pytest.raises(KeyboardInterrupt):
         gate_times.timed("gate1", tmp_repo, boom)
     assert _repo_rows(tmp_repo) == []
+
+
+def test_start_stamped_long_precheck_total_is_not_double_logged(tmp_repo, monkeypatch):
+    t0 = dt.datetime(2026, 12, 8, 5, 0, 0, tzinfo=dt.timezone.utc)
+    t_end = t0 + dt.timedelta(seconds=120)
+    ticks = iter([t0, t_end])
+
+    class _FakeDateTime(dt.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return next(ticks)
+
+    monkeypatch.setattr(gate_times, "datetime", _FakeDateTime)
+    state = tmp_repo / ".claude/state"
+    state.mkdir(parents=True)
+    sha = _head(tmp_repo)
+
+    def run_precheck():
+        row = {"ts": t0.isoformat().replace("+00:00", "Z"), "sha": sha,
+               "branch": "main", "section": "total", "secs": 120}
+        (state / "gate-timing.jsonl").write_text(json.dumps(row) + "\n")
+        return 0
+
+    assert gate_times.timed("gate1", tmp_repo, run_precheck) == 0
+    rows = _repo_rows(tmp_repo)
+    assert len(rows) == 1 and rows[0]["secs"] == 120 and "source" not in rows[0]
+
+    # An earlier precheck total (>10s before start) must NOT suppress a new psrw run
+    ticks = iter([t0, t_end])
+    earlier = {"ts": (t0 - dt.timedelta(seconds=30)).isoformat().replace("+00:00", "Z"),
+               "sha": sha, "branch": "main", "section": "total", "secs": 120}
+    (state / "gate-timing.jsonl").write_text(json.dumps(earlier) + "\n")
+    assert gate_times.timed("gate1", tmp_repo, lambda: 0) == 0
+    rows = _repo_rows(tmp_repo)
+    assert len(rows) == 2 and rows[-1]["source"] == "psrw"
+
+
+def test_detached_head_precheck_unknown_branch_dedups(tmp_repo):
+    subprocess.run(["git", "checkout", "-q", "--detach", "HEAD"], cwd=tmp_repo, check=True)
+    state = tmp_repo / ".claude/state"
+    state.mkdir(parents=True)
+    now = gate_times.datetime.now(gate_times.timezone.utc).replace(microsecond=0)
+    row = {"ts": now.isoformat().replace("+00:00", "Z"), "sha": _head(tmp_repo),
+           "branch": "unknown", "section": "total", "secs": 45}
+    (state / "gate-timing.jsonl").write_text(json.dumps(row) + "\n")
+    assert gate_times.timed("gate1", tmp_repo, lambda: 0) == 0
+    assert len(_repo_rows(tmp_repo)) == 1
