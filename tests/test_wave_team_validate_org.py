@@ -501,6 +501,92 @@ class TestWaveTeamValidateOrg(unittest.TestCase):
             self.assertIn("unowned (>20%)", res.stderr)
             self.assertIn("has no test files in owns", res.stderr)
 
+    def test_compiled_pattern_matches_dp_semantics_and_scales(self) -> None:
+        import fnmatch
+        import importlib.util
+        import time
+        from functools import lru_cache
+
+        spec = importlib.util.spec_from_file_location("validate_org_mod", SCRIPT)
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        def dp_ref(path: str, pattern: str) -> bool:
+            norm_path = mod.normalize_path(path)
+            g_segs = tuple(mod.normalize_pattern(pattern))
+            if not norm_path or not g_segs:
+                return False
+            p_segs = tuple(norm_path)
+
+            @lru_cache(maxsize=None)
+            def dp(i: int, j: int) -> bool:
+                if i == len(p_segs) and j == len(g_segs):
+                    return True
+                if j < len(g_segs) and g_segs[j] == "**":
+                    return dp(i, j + 1) or (i < len(p_segs) and dp(i + 1, j))
+                if i == len(p_segs) or j == len(g_segs):
+                    return False
+                return fnmatch.fnmatchcase(p_segs[i], g_segs[j]) and dp(i + 1, j + 1)
+
+            return dp(0, 0)
+
+        patterns = [
+            "a/b/c.py",
+            "a/b/**",
+            "a/b/",
+            "**/c.py",
+            "a/**/c.py",
+            "a/**/**/c.py",
+            "**",
+            "a/*.gd",
+            "a/[!x].gd",
+            "a/[a-c]?.py",
+            "game-client/scripts/battle/**",
+            "docs/**/*.md",
+            "**/test_*.py",
+        ]
+        paths = [
+            "a/b",
+            "a/b/c.py",
+            "a/bc/c.py",
+            "a/x/y/c.py",
+            "c.py",
+            "a/foo.gd",
+            "a/sub/foo.gd",
+            "a/x.gd",
+            "a/y.gd",
+            "a/a1.py",
+            "a/d1.py",
+            "game-client/scripts/battle/hero.gd",
+            "game-client/scripts/battle_old/hero.gd",
+            "docs/spec.md",
+            "docs/sub/spec.md",
+            "tests/test_app.py",
+            "test_root.py",
+            "",
+            "../escape.py",
+        ]
+        for pat in patterns:
+            for p in paths:
+                self.assertEqual(
+                    mod.path_matches_pattern(p, pat),
+                    dp_ref(p, pat),
+                    f"mismatch for path={p!r} pattern={pat!r}",
+                )
+
+        # Perf regression guard: 10,000 paths x 120 globs must complete well under 1s.
+        fake_files = [f"game-client/assets/zone_{i % 50}/item_{i}.png" for i in range(10_000)]
+        fake_globs = [f"game-client/assets/zone_{i}/**" for i in range(50)] + [
+            f"game-client/scripts/mod_{i}/**" for i in range(50)
+        ] + [f"docs/sub_{i}/**/*.md" for i in range(20)]
+        matchers = [mod._compile_pattern(g) for g in fake_globs]
+        t0 = time.perf_counter()
+        matched = sum(1 for f in fake_files if any(m.match_norm(f) for m in matchers))
+        elapsed = time.perf_counter() - t0
+        self.assertEqual(matched, 10_000)
+        self.assertLess(elapsed, 1.0, f"10k x 120 scan took {elapsed:.3f}s (expected < 1.0s)")
+
 
 if __name__ == "__main__":
     unittest.main()
