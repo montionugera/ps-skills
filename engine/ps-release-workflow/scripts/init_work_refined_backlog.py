@@ -59,12 +59,46 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def _max_wip() -> int:
-    """PSRW_MAX_WIP: claims allowed per repo. <= 0 disables; junk keeps the default."""
+def _read_repo_max_wip(repo: Optional[Path]) -> Optional[int]:
+    """Optional per-repo `max_wip` in `.release.json` (`_release` first, then main)."""
+    if repo is None:
+        return None
+    candidates: list[dict] = []
     try:
-        return int(os.environ.get("PSRW_MAX_WIP", DEFAULT_MAX_WIP))
-    except ValueError:
-        return DEFAULT_MAX_WIP
+        rel_state = read_release_state(repo)
+        if isinstance(rel_state, dict):
+            candidates.append(rel_state)
+    except (OSError, ValueError):
+        pass
+    try:
+        main_rj = json.loads((Path(repo) / ".release.json").read_text())
+        if isinstance(main_rj, dict):
+            candidates.append(main_rj)
+    except (OSError, ValueError):
+        pass
+    for data in candidates:
+        if "max_wip" in data:
+            val = data["max_wip"]
+            if isinstance(val, int) and not isinstance(val, bool):
+                return val
+            return None
+    return None
+
+
+def _max_wip(repo: Optional[Path] = None) -> int:
+    """Claims allowed per repo. Precedence: PSRW_MAX_WIP env > .release.json max_wip > DEFAULT_MAX_WIP.
+    <= 0 disables; junk/invalid falls through to the next lower source (or DEFAULT_MAX_WIP).
+    """
+    env_raw = os.environ.get("PSRW_MAX_WIP")
+    if env_raw is not None:
+        try:
+            return int(env_raw)
+        except ValueError:
+            pass
+    repo_val = _read_repo_max_wip(repo)
+    if repo_val is not None:
+        return repo_val
+    return DEFAULT_MAX_WIP
 
 
 def _active_features(claims: dict, catalog: list) -> set:
@@ -201,7 +235,7 @@ def claim_feature(
             raise AlreadyClaimedError(
                 f"{feature_id} held by owner={claims[feature_id]['owner']}"
             )
-        max_wip = _max_wip()
+        max_wip = _max_wip(repo)
         if max_wip > 0 and not reopen:
             active = _active_features(claims, list_entries(refined_cat)) - {feature_id}
             if len(active) >= max_wip:

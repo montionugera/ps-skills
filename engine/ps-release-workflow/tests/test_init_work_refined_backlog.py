@@ -899,3 +899,65 @@ def test_main_reports_wip_limit_cleanly(
     monkeypatch.setattr("sys.argv", ["init_work_refined_backlog.py", feats[1]["id"]])
     assert claim_mod.main() == 1
     assert "ERROR: WipLimitError" in capsys.readouterr().err
+
+
+def _set_release_json_max_wip(path: Path, value) -> None:
+    data = json.loads(path.read_text())
+    data["max_wip"] = value
+    path.write_text(json.dumps(data, indent=2) + "\n")
+
+
+def test_release_json_max_wip_allows_per_repo_override(
+    tmp_repo_with_release: Path, fixed_owner: str, monkeypatch
+):
+    repo = tmp_repo_with_release
+    monkeypatch.delenv("PSRW_MAX_WIP", raising=False)
+    feats = _setup_features(repo, 6)
+    _set_release_json_max_wip(repo / ".claude" / "worktrees" / "_release" / ".release.json", 5)
+
+    for f in feats[:5]:
+        claim_feature(repo, f["id"], owner=fixed_owner)
+    with pytest.raises(WipLimitError, match=r"limit 5"):
+        claim_feature(repo, feats[5]["id"], owner=fixed_owner)
+
+
+def test_max_wip_precedence_env_over_release_json_over_default(
+    tmp_repo_with_release: Path, monkeypatch
+):
+    repo = tmp_repo_with_release
+    new_release(repo, version="1.1")
+    main_rj = repo / ".release.json"
+    rel_rj = repo / ".claude" / "worktrees" / "_release" / ".release.json"
+
+    monkeypatch.delenv("PSRW_MAX_WIP", raising=False)
+    assert claim_mod._max_wip(repo) == 3
+
+    # main .release.json fallback when _release doesn't specify max_wip
+    _set_release_json_max_wip(main_rj, 4)
+    assert claim_mod._max_wip(repo) == 4
+
+    # _release/.release.json overrides main .release.json
+    _set_release_json_max_wip(rel_rj, 5)
+    assert claim_mod._max_wip(repo) == 5
+
+    # PSRW_MAX_WIP env overrides .release.json
+    monkeypatch.setenv("PSRW_MAX_WIP", "2")
+    assert claim_mod._max_wip(repo) == 2
+
+    # 0 or negative in .release.json disables cap (same semantics as env)
+    monkeypatch.delenv("PSRW_MAX_WIP", raising=False)
+    _set_release_json_max_wip(rel_rj, 0)
+    assert claim_mod._max_wip(repo) == 0
+    _set_release_json_max_wip(rel_rj, -1)
+    assert claim_mod._max_wip(repo) == -1
+
+    # Junk env falls through to .release.json max_wip
+    _set_release_json_max_wip(rel_rj, 5)
+    monkeypatch.setenv("PSRW_MAX_WIP", "nonsense")
+    assert claim_mod._max_wip(repo) == 5
+
+    # Invalid types in .release.json (bool, float, str, None) fall back to DEFAULT_MAX_WIP
+    monkeypatch.delenv("PSRW_MAX_WIP", raising=False)
+    for bad in (True, False, 5.5, "5", None):
+        _set_release_json_max_wip(rel_rj, bad)
+        assert claim_mod._max_wip(repo) == 3, f"expected default 3 for {bad!r}"
