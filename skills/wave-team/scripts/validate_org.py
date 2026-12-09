@@ -145,28 +145,143 @@ def patterns_overlap(pat_a: str, pat_b: str) -> bool:
     return dp(0, 0)
 
 
-def path_matches_pattern(path: str, pattern: str) -> bool:
-    norm_path = normalize_path(path)
-    g_segs = tuple(normalize_pattern(pattern))
-    if not norm_path or not g_segs:
+def _seg_to_regex(seg: str) -> str:
+    """Translate a single fnmatch glob segment to a regex that never matches '/'."""
+    if not _has_meta(seg):
+        return re.escape(seg)
+    out: list[str] = []
+    i = 0
+    n = len(seg)
+    while i < n:
+        c = seg[i]
+        i += 1
+        if c == "*":
+            out.append("[^/]*")
+        elif c == "?":
+            out.append("[^/]")
+        elif c == "[":
+            j = i
+            if j < n and seg[j] == "!":
+                j += 1
+            if j < n and seg[j] == "]":
+                j += 1
+            while j < n and seg[j] != "]":
+                j += 1
+            if j >= n:
+                out.append(r"\[")
+            else:
+                stuff = seg[i:j].replace("\\", r"\\")
+                if stuff.startswith("!"):
+                    stuff = "^" + stuff[1:]
+                elif stuff.startswith("^"):
+                    stuff = "\\" + stuff
+                out.append(f"(?!/)[{stuff}]")
+                i = j + 1
+        else:
+            out.append(re.escape(c))
+    return "".join(out)
+
+
+def _collapse_doublestars(segs: tuple[str, ...]) -> tuple[str, ...]:
+    out: list[str] = []
+    for seg in segs:
+        if seg == "**" and out and out[-1] == "**":
+            continue
+        out.append(seg)
+    return tuple(out)
+
+
+class _CompiledPattern:
+    """Fast-path matcher semantically equivalent to segment-DP fnmatchcase."""
+
+    __slots__ = ("kind", "value", "prefix_slash", "regex")
+
+    def __init__(self, pattern: str) -> None:
+        raw_segs = normalize_pattern(pattern)
+        if not raw_segs:
+            self.kind = "empty"
+            self.value = ""
+            self.prefix_slash = ""
+            self.regex = None
+            return
+
+        segs = _collapse_doublestars(tuple(raw_segs))
+        if segs == ("**",):
+            self.kind = "any"
+            self.value = ""
+            self.prefix_slash = ""
+            self.regex = None
+            return
+
+        has_ds = "**" in segs
+        if not has_ds and not any(_has_meta(s) for s in segs):
+            self.kind = "exact"
+            self.value = "/".join(segs)
+            self.prefix_slash = ""
+            self.regex = None
+            return
+
+        if (
+            segs[-1] == "**"
+            and "**" not in segs[:-1]
+            and not any(_has_meta(s) for s in segs[:-1])
+        ):
+            self.kind = "prefix"
+            self.value = "/".join(segs[:-1])
+            self.prefix_slash = self.value + "/"
+            self.regex = None
+            return
+
+        parts: list[str] = [r"\A"]
+        last_idx = len(segs) - 1
+        for idx, seg in enumerate(segs):
+            if seg == "**":
+                if idx == 0:
+                    parts.append("(?:.+/)?")
+                elif idx == last_idx:
+                    parts.append("(?:/.*)?")
+                else:
+                    parts.append("(?:/|/.+/)")
+            else:
+                if idx > 0 and segs[idx - 1] != "**":
+                    parts.append("/")
+                parts.append(_seg_to_regex(seg))
+        parts.append(r"\Z")
+        self.kind = "regex"
+        self.value = ""
+        self.prefix_slash = ""
+        self.regex = re.compile("".join(parts))
+
+    def match_norm(self, norm_str: str) -> bool:
+        kind = self.kind
+        if kind == "prefix":
+            return norm_str.startswith(self.prefix_slash) or norm_str == self.value
+        if kind == "exact":
+            return norm_str == self.value
+        if kind == "any":
+            return bool(norm_str)
+        if kind == "regex":
+            return self.regex.match(norm_str) is not None  # type: ignore[union-attr]
         return False
-    p_segs = tuple(norm_path)
 
-    @lru_cache(maxsize=None)
-    def dp(i: int, j: int) -> bool:
-        if i == len(p_segs) and j == len(g_segs):
-            return True
-        if j < len(g_segs) and g_segs[j] == "**":
-            if dp(i, j + 1):
-                return True
-            if i < len(p_segs) and dp(i + 1, j):
-                return True
-            return False
-        if i == len(p_segs) or j == len(g_segs):
-            return False
-        return fnmatch.fnmatchcase(p_segs[i], g_segs[j]) and dp(i + 1, j + 1)
 
-    return dp(0, 0)
+@lru_cache(maxsize=4096)
+def _compile_pattern(pattern: str) -> _CompiledPattern:
+    return _CompiledPattern(pattern)
+
+
+def _normalize_path_str(path: str) -> str | None:
+    segs = normalize_path(path)
+    if not segs:
+        return None
+    return "/".join(segs)
+
+
+def path_matches_pattern(path: str, pattern: str) -> bool:
+    norm_str = _normalize_path_str(path)
+    if not norm_str:
+        return False
+    return _compile_pattern(pattern).match_norm(norm_str)
 
 
 def _is_non_empty_str(val: Any) -> bool:
@@ -763,14 +878,20 @@ def validate_repo_context(
     ref_files = set(tracked_files) if ref is not None else None
     ref_dirs = _build_ref_dirs(tracked_files) if ref is not None else None
 
+    norm_all = [n for f in all_files if (n := _normalize_path_str(f))]
+    norm_tracked = [n for f in tracked_files if (n := _normalize_path_str(f))]
+
     lanes = data.get("lanes", [])
     integrator = data.get("integrator", {})
     falsifiers = data.get("falsifiers", [])
 
+    lane_matchers: list[tuple[dict[str, Any], list[_CompiledPattern]]] = []
     for lane in lanes:
         lane_label = f"lane:{lane['id']}"
-        for pat in lane["owns"]:
-            if not any(path_matches_pattern(f, pat) for f in all_files):
+        compiled_owns = [_compile_pattern(pat) for pat in lane["owns"]]
+        lane_matchers.append((lane, compiled_owns))
+        for pat, matcher in zip(lane["owns"], compiled_owns):
+            if not any(matcher.match_norm(f) for f in norm_all):
                 errors.append(f"dead glob in {lane_label}.owns: {pat!r} matches 0 files")
         errors.extend(
             _validate_command(
@@ -778,8 +899,9 @@ def validate_repo_context(
             )
         )
 
-    for pat in integrator["owns"]:
-        if not any(path_matches_pattern(f, pat) for f in all_files):
+    integrator_matchers = [_compile_pattern(pat) for pat in integrator["owns"]]
+    for pat, matcher in zip(integrator["owns"], integrator_matchers):
+        if not any(matcher.match_norm(f) for f in norm_all):
             errors.append(f"dead glob in integrator.owns: {pat!r} matches 0 files")
     errors.extend(
         _validate_command(
@@ -798,22 +920,25 @@ def validate_repo_context(
             )
         )
 
-    all_owns = [pat for lane in lanes for pat in lane["owns"]] + list(integrator["owns"])
+    all_matchers = [m for _, ms in lane_matchers for m in ms] + integrator_matchers
     if tracked_files:
-        unowned = [
-            f for f in tracked_files if not any(path_matches_pattern(f, pat) for pat in all_owns)
-        ]
-        if len(unowned) / len(tracked_files) > 0.20:
-            pct = (len(unowned) / len(tracked_files)) * 100.0
+        exact_owned = {m.value for m in all_matchers if m.kind == "exact"}
+        non_exact = [m for m in all_matchers if m.kind != "exact"]
+        unowned_count = 0
+        for f in norm_tracked:
+            if f in exact_owned or any(m.match_norm(f) for m in non_exact):
+                continue
+            unowned_count += 1
+        unowned_count += len(tracked_files) - len(norm_tracked)
+        if unowned_count / len(tracked_files) > 0.20:
+            pct = (unowned_count / len(tracked_files)) * 100.0
             warnings.append(
-                f"{len(unowned)}/{len(tracked_files)} ({pct:.1f}%) tracked repo files are unowned (>20%)"
+                f"{unowned_count}/{len(tracked_files)} ({pct:.1f}%) tracked repo files are unowned (>20%)"
             )
 
-    for lane in lanes:
-        lane_files = [
-            f for f in all_files if any(path_matches_pattern(f, pat) for pat in lane["owns"])
-        ]
-        if not any(_is_test_file(f) for f in lane_files):
+    test_all = [f for f in norm_all if _is_test_file(f)]
+    for lane, compiled_owns in lane_matchers:
+        if not any(any(m.match_norm(f) for m in compiled_owns) for f in test_all):
             warnings.append(f"lane:{lane['id']} has no test files in owns")
 
     return errors, warnings
