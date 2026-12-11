@@ -33,9 +33,11 @@ from lib.git_ops import (
 from lib.hooks import resolve_hook
 from scripts.gc_worktrees import run_gc_apply
 from lib.main_sync import (
-    MainSyncConflictError, missing_main_commits, resolve_main_ref, sync_main_into_release,
+    MainSyncConflictError, cached_main_ref, missing_main_commits, resolve_main_ref,
+    sync_main_into_release,
 )
 from lib.owner import resolve_owner_id
+from lib.release_integrity import check_release_for_promote
 from lib.release_freeze import (
     freeze_release, record_pushed_head, recorded_pushed_head, unfreeze_release,
 )
@@ -45,6 +47,7 @@ from lib.state import file_lock, mutate_state, read_state
 
 class NoReleaseInProgressError(Exception): pass
 class Gate2FailedError(Exception): pass
+class ReleaseIntegrityError(RuntimeError): pass
 
 
 class EpicGateError(RuntimeError):
@@ -549,6 +552,7 @@ def _promote_release(
     allow_split_epic: bool = False,
     allow_stale_main: bool = False,
     babysit: bool = False,
+    allow_backlog_only: bool = False,
     gh_runner=subprocess.run,
 ) -> dict:
     repo = Path(repo).resolve()
@@ -595,6 +599,17 @@ def _promote_release(
                   f"it may lack hotfixes on main.", file=sys.stderr)
 
     check_epics(repo, rel_wt, version, allow_split_epic)
+
+    # Release integrity: no empty / bookkeeping-only release, and every feature
+    # shipped on it has a shipped_sha merged into release/<v> but not on main.
+    integrity = check_release_for_promote(
+        rel_wt, main_ref or cached_main_ref(repo) or "main", release_branch,
+        catalog_entries=list_entries(get_backlog_catalog_path(repo, "refined")),
+        release_version=version, allow_backlog_only=allow_backlog_only)
+    if not integrity.ok:
+        synced = (f" Note: {main_synced} commit(s) from main were already merged into "
+                  f"{release_branch} before this check." if main_synced else "")
+        raise ReleaseIntegrityError(f"{integrity.message} Gate 2 did not run.{synced}")
 
     if run_deploy:
         # Deploy the RELEASE tree, not the main checkout: deploy-local is
@@ -1211,6 +1226,9 @@ def _build_parser():
                    help="EMERGENCY BYPASS: promote release/<v> as it is, without syncing "
                         "main (hotfixes) into it first and without the --babysit check that "
                         "main did not advance during CI")
+    p.add_argument("--allow-backlog-only", action="store_true", dest="allow_backlog_only",
+                   help="promote a release whose diff vs main touches only psrw bookkeeping "
+                        "(skips the per-feature shipped_sha check too)")
     p.add_argument("--deploy", action="store_true",
                    help="run the repo-specific local deploy (scripts/deploy-local.sh) first "
                         "(default: off)")
@@ -1243,7 +1261,8 @@ def main() -> int:
                                      allow_missing_gate2=args.allow_missing_gate2,
                                      allow_split_epic=args.allow_split_epic,
                                      allow_stale_main=args.allow_stale_main,
-                                     babysit=args.babysit)
+                                     babysit=args.babysit,
+                                     allow_backlog_only=args.allow_backlog_only)
     except (NoReleaseInProgressError, Gate2FailedError, MainSyncConflictError,
             CatalogEntryNotFoundError, RuntimeError) as e:
         print(f"ERROR: {type(e).__name__}: {e}", file=sys.stderr)

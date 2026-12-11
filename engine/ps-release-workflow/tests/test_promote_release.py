@@ -465,7 +465,8 @@ def test_cleanup_commit_stages_only_bookkeeping_paths(
     repo = tmp_repo_with_release
     _scaffold_gates(repo, integration=False)
     new_release(repo, version="1.1")
-    promote_release(repo, run_gate2=False, run_deploy=False, push=False, keep=True, use_pr=False)
+    promote_release(repo, run_gate2=False, run_deploy=False, push=False, keep=True, use_pr=False,
+                    allow_backlog_only=True)
 
     (repo / ".claude" / "cargo-target-shared").mkdir()
     (repo / ".claude" / "cargo-target-shared" / "big.rlib").write_text("cache")
@@ -494,7 +495,8 @@ def test_cleanup_with_only_unrelated_dirt_makes_no_commit(
     repo = tmp_repo_with_release
     _scaffold_gates(repo, integration=False)
     new_release(repo, version="1.1")
-    promote_release(repo, run_gate2=False, run_deploy=False, push=False, keep=True, use_pr=False)
+    promote_release(repo, run_gate2=False, run_deploy=False, push=False, keep=True, use_pr=False,
+                    allow_backlog_only=True)
     gh = FakeGh({"view": (1, "", "no pull requests found")})
     cleanup(repo, version="1.1", gh_runner=gh)
     (repo / "wip-notes.md").write_text("someone else's work")
@@ -1044,7 +1046,8 @@ def test_deploy_runs_from_release_worktree_not_main_checkout(tmp_repo_with_relea
     monkeypatch.setattr(pr.subprocess, "run", spy)
 
     try:
-        pr.promote_release(tmp_repo_with_release, run_deploy=True, run_gate2=False, use_pr=False)
+        pr.promote_release(tmp_repo_with_release, run_deploy=True, run_gate2=False, use_pr=False,
+                           allow_backlog_only=True)
     except Exception:
         pass  # we only assert on the deploy invocation, not the whole promote
 
@@ -1212,7 +1215,8 @@ def _rev(repo: Path, ref: str) -> str:
 def _cleanup_on_protected_main(repo: Path, gh: FakeGh) -> None:
     _scaffold_gates(repo, integration=False)
     new_release(repo, version="1.1")
-    promote_release(repo, run_gate2=False, run_deploy=False, push=False, keep=True, use_pr=False)
+    promote_release(repo, run_gate2=False, run_deploy=False, push=False, keep=True, use_pr=False,
+                    allow_backlog_only=True)
     (repo / ".claude" / "refined_backlog" / "_catalog.json").write_text("[]\n")
     _protect_origin_main(repo)
     cleanup(repo, version="1.1", gh_runner=gh)

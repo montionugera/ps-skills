@@ -29,6 +29,7 @@ by itself — cleanup is.
   if a hotfix merged during CI.
 - `--allow-stale-main` — emergency override to proceed with promote even if `origin/main`
   cannot be reached or synced into the release branch.
+- `--allow-backlog-only` — promote a bookkeeping-only release ([integrity guards](../../engine/ps-release-workflow/docs/lifecycle.md#gates)).
 - `--cleanup-only <version>` — **required after the PR merges** unless you used
   `--babysit`. Refuses while the PR is unmerged (`--force-cleanup` overrides). Until it
   runs, the next `psrw new-release` is wedged.

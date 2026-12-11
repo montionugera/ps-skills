@@ -36,6 +36,7 @@ from lib.main_sync import (
     MainSyncConflictError, missing_main_commits, resolve_main_ref, sync_main_into_release,
 )
 from lib.release_freeze import ReleaseFrozenError, frozen_error, frozen_since
+from lib.release_integrity import check_feature_worktree_for_ship
 from lib.reconcile import reconcile_claims, reconcile_duplicate_worktrees
 from lib.repo import find_repo_root, is_ps_release_workflow_repo
 from lib.shipped_unmerged import unmerged_commits, unmerged_warning
@@ -187,6 +188,7 @@ def ship_current_work(
     skip_design_gate: bool = False,
     no_sync_main: bool = False,
     teardown: bool = False,
+    allow_backlog_only: bool = False,
 ) -> dict:
     """Gate 1, then merge this feature worktree into release/<v>.
 
@@ -301,6 +303,17 @@ def ship_current_work(
         if n:
             print(f"⚠️ {unmerged_warning(feature_id, release_version, n)}", file=sys.stderr)
 
+    # Release integrity: refuse a detached/wrong-branch worktree or an empty /
+    # bookkeeping-only diff before Gate 1, so no ship silently drops commits.
+    integrity = check_feature_worktree_for_ship(
+        worktree, rel_wt, feature_id, release_branch,
+        prior_status=(prior or {}).get("status"),
+        prior_shipped_sha=(prior or {}).get("shipped_sha"),
+        allow_backlog_only=allow_backlog_only)
+    if not integrity.ok:
+        raise GateFailedError(f"{integrity.message} (nothing run, nothing merged)")
+    guarded_tip = integrity.details["branch_tip"]
+
     # Run Gate 1 from the FEATURE worktree — it verifies the code being shipped
     # (audit A5: resolving from `repo` ran the main checkout's precheck against
     # the main checkout's code). Missing precheck warns loudly but allows.
@@ -324,6 +337,11 @@ def ship_current_work(
         if since:
             raise frozen_error(release_version, feature_id, f"promote started at {since}")
         shipped_sha = git_run(rel_wt, "rev-parse", feat_branch).stdout.strip()
+        wt_head_sha = git_run(worktree, "rev-parse", "HEAD").stdout.strip()
+        if not (wt_head_sha == shipped_sha == guarded_tip):
+            raise GateFailedError(
+                f"{feat_branch} moved during Gate 1 (checked {guarded_tip[:12]}, branch now "
+                f"{shipped_sha[:12]}, worktree HEAD {wt_head_sha[:12]}) — nothing merged; re-run ship")
         # Every rollback below resets to the pre-ship head: after a main sync
         # plus the feature merge, HEAD~1 would leave the untested sync standing.
         pre_sha = git_run(rel_wt, "rev-parse", "HEAD").stdout.strip()
@@ -334,6 +352,17 @@ def ship_current_work(
         main_synced = None
         if main_ref is not None:
             main_synced = sync_main_into_release(repo, rel_wt, release_branch, main_ref)
+        # A ship or sync that landed during Gate 1 may already carry this tip's
+        # commits; then the merge below is a silent no-op. Re-check against now.
+        integrity = check_feature_worktree_for_ship(
+            worktree, rel_wt, feature_id, release_branch,
+            prior_status=(prior or {}).get("status"),
+            prior_shipped_sha=(prior or {}).get("shipped_sha"),
+            allow_backlog_only=allow_backlog_only)
+        if not integrity.ok:
+            git_run(rel_wt, "reset", "--hard", pre_sha)
+            raise GateFailedError(f"{integrity.message} (re-checked before the merge; "
+                                  f"release/{release_version} reset to {pre_sha[:12]})")
         try:
             git_run(rel_wt, "merge", "--no-ff", "-m", f"merge {feat_branch} into {release_branch}", feat_branch)
         except GitError as e:
@@ -482,6 +511,9 @@ def main() -> int:
     p.add_argument("--no-gate-cache", action="store_true", dest="no_gate_cache",
                    help="force a real Gate 1 run even if the opt-in gate_cache has a "
                         "recent PASS for this tree (same as PSRW_GATE_CACHE=off)")
+    p.add_argument("--allow-backlog-only", action="store_true", dest="allow_backlog_only",
+                   help="ship a feature whose diff touches only psrw bookkeeping "
+                        "(.release.json, .claude/*_backlog/, .claude/state/)")
     p.add_argument("--keep-worktree", action="store_true",
                    help="keep feature worktree after shipping (do not tear down)")
     args = p.parse_args()
@@ -492,7 +524,8 @@ def main() -> int:
     try:
         result = ship_current_work(cwd, skip_readiness=args.skip_readiness,
                                    skip_design_gate=args.skip_design_gate,
-                                   no_sync_main=args.no_sync_main)
+                                   no_sync_main=args.no_sync_main,
+                                   allow_backlog_only=args.allow_backlog_only)
     except (DirtyTreeError, GateFailedError, NotInFeatureWorktreeError,
             NoReleaseInProgressError, CatalogEntryNotFoundError, GitError,
             FeatureNotReadyError, MainSyncConflictError, ReleaseFrozenError,
