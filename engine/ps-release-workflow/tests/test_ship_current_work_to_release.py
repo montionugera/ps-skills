@@ -3,6 +3,7 @@ import json
 import os
 import shutil
 import subprocess
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -1123,3 +1124,103 @@ def test_ship_main_warns_when_lsof_cannot_list_processes(
     monkeypatch.setattr(ship_mod, "list_running_processes_in", lambda wt, **kw: None)
     assert _ship_main(tmp_repo_with_release, fixed_owner, monkeypatch, "--no-deploy", "--keep-worktree") == 0
     assert "Could not list processes" in capsys.readouterr().err
+
+
+# ── Sibling sweep is opt-in; every removal is audit-logged ──────────────────────
+
+
+def _gc_log(repo: Path) -> list[dict]:
+    log = repo / ".claude" / "state" / "worktree-gc.jsonl"
+    return [json.loads(line) for line in log.read_text().splitlines()]
+
+
+def _ship_with_idle_sibling(repo: Path, fixed_owner: str, monkeypatch, *flags: str) -> tuple[Path, Path]:
+    """Ship A (worktree kept), then run `psrw ship` for B. A is made sweep-eligible by
+    dropping the idle window, so only the opt-in logic decides whether it survives."""
+    import sys as _sys
+    _, claim_a = _make_repo_with_open_release_and_claim(repo, fixed_owner)
+    wt_a = Path(claim_a["worktree"])
+    _commit_feature_file(wt_a)
+    ship_current_work(wt_a)
+
+    idea = new_idea(repo, title="Feature B")
+    feat_b = promote_idea_to_refined(repo, idea["id"], allow_empty_spec=True)
+    wt_b = Path(claim_feature(repo, feat_b["id"], owner=fixed_owner)["worktree"])
+    (wt_b / "b.txt").write_text("B")
+    subprocess.run(["git", "add", "b.txt"], cwd=wt_b, check=True)
+    subprocess.run(["git", "commit", "-m", "feat: B"], cwd=wt_b, check=True, capture_output=True)
+
+    real = ship_mod.removable
+    monkeypatch.setattr(ship_mod, "removable",
+                        lambda r, w, **kw: real(r, w, **{**kw, "idle_window_hours": 0}))
+    monkeypatch.chdir(wt_b)
+    monkeypatch.setattr(_sys, "argv", ["ship_current_work_to_release.py", *flags])
+    assert ship_mod.main() == 0
+    return wt_a, wt_b
+
+
+@pytest.fixture
+def no_sweep_env(monkeypatch):
+    monkeypatch.delenv("PSRW_NO_SIBLING_SWEEP", raising=False)
+
+
+@pytest.mark.parametrize("flags", [(), ("--no-deploy",), ("--sweep-siblings", "--no-sweep-siblings")])
+def test_ship_keeps_idle_sibling_unless_sweep_is_on(
+    tmp_repo_with_release: Path, fixed_owner: str, monkeypatch, no_sweep_env, flags
+):
+    wt_a, wt_b = _ship_with_idle_sibling(tmp_repo_with_release, fixed_owner, monkeypatch, *flags)
+    assert wt_a.is_dir()
+    assert not wt_b.exists()
+
+
+def test_ship_sweep_siblings_flag_sweeps_and_logs_both_sources(
+    tmp_repo_with_release: Path, fixed_owner: str, monkeypatch, no_sweep_env
+):
+    wt_a, wt_b = _ship_with_idle_sibling(
+        tmp_repo_with_release, fixed_owner, monkeypatch, "--no-deploy", "--sweep-siblings")
+    assert not wt_a.exists()
+    assert not wt_b.exists()
+    assert [(e["source"], e["worktree"]) for e in _gc_log(tmp_repo_with_release)] == [
+        ("ship_self", wt_b.name), ("ship_sibling_sweep", wt_a.name)]
+
+
+def test_env_var_blocks_sibling_sweep_even_with_flag(
+    tmp_repo_with_release: Path, fixed_owner: str, monkeypatch
+):
+    monkeypatch.setenv("PSRW_NO_SIBLING_SWEEP", "1")
+    wt_a, wt_b = _ship_with_idle_sibling(
+        tmp_repo_with_release, fixed_owner, monkeypatch, "--no-deploy", "--sweep-siblings")
+    assert wt_a.is_dir()
+    assert not wt_b.exists()
+
+
+def test_teardown_appends_audit_record(tmp_repo_with_release: Path, fixed_owner: str, monkeypatch):
+    feat, claim = _make_repo_with_open_release_and_claim(tmp_repo_with_release, fixed_owner)
+    wt = Path(claim["worktree"])
+    _commit_feature_file(wt)
+    ship_current_work(wt)
+    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=wt, check=True,
+                          capture_output=True, text=True).stdout.strip()
+    monkeypatch.setattr(ship_mod, "list_ignored_entries", lambda w: [f"f{i}" for i in range(60)])
+
+    assert teardown_worktree(tmp_repo_with_release, wt, feat["id"]) == (True, "removed")
+
+    [entry] = _gc_log(tmp_repo_with_release)
+    assert datetime.fromisoformat(entry.pop("ts")).utcoffset() == timedelta(0)
+    assert entry == {"source": "ship_self", "feature": feat["id"], "worktree": wt.name,
+                     "branch": f"feat/{feat['id']}", "head_sha": head,
+                     "ignored_entries": [f"f{i}" for i in range(50)]}
+
+
+def test_teardown_survives_an_unwritable_audit_log(
+    tmp_repo_with_release: Path, fixed_owner: str, capsys
+):
+    feat, claim = _make_repo_with_open_release_and_claim(tmp_repo_with_release, fixed_owner)
+    wt = Path(claim["worktree"])
+    _commit_feature_file(wt)
+    ship_current_work(wt)
+    (tmp_repo_with_release / ".claude" / "state" / "worktree-gc.jsonl").mkdir(parents=True)
+
+    assert teardown_worktree(tmp_repo_with_release, wt, feat["id"]) == (True, "removed")
+    assert not wt.exists()
+    assert "audit log" in capsys.readouterr().err

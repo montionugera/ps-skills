@@ -12,6 +12,7 @@ import json
 import os
 import subprocess
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 from lib.backlog_paths import (
@@ -42,7 +43,9 @@ from lib.repo import find_repo_root, is_ps_release_workflow_repo
 from lib.shipped_unmerged import unmerged_commits, unmerged_warning
 from lib.slug import slugify
 from lib.state import file_lock, mutate_state
-from lib.worktree_gc import gc_lock_key, list_running_processes_in, liveness_refusal, removable
+from lib.worktree_gc import (
+    gc_lock_key, list_ignored_entries, list_running_processes_in, liveness_refusal, removable,
+)
 
 
 class DirtyTreeError(Exception): pass
@@ -132,7 +135,28 @@ def _find_marker(worktree: Path) -> dict:
     raise NotInFeatureWorktreeError(f"{worktree} has no working-feature.json marker")
 
 
-def teardown_worktree(repo: Path, wt: Path, feature_id: str) -> tuple[bool, str]:
+def _log_removal(repo: Path, wt: Path, feature_id: str, source: str) -> None:
+    """Record what a worktree held before it is removed. Never blocks the removal."""
+    try:
+        entry = {
+            "ts": datetime.now(timezone.utc).isoformat(),
+            "source": source,
+            "feature": feature_id,
+            "worktree": wt.name,
+            "branch": git_run(wt, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip(),
+            "head_sha": git_run(wt, "rev-parse", "HEAD").stdout.strip(),
+            "ignored_entries": list_ignored_entries(wt)[:50],
+        }
+        log = repo / ".claude" / "state" / "worktree-gc.jsonl"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        with log.open("a") as f:
+            f.write(json.dumps(entry) + "\n")
+    except Exception as e:
+        print(f"⚠️  Could not write the worktree GC audit log for {wt.name}: {e}", file=sys.stderr)
+
+
+def teardown_worktree(repo: Path, wt: Path, feature_id: str,
+                      source: str = "ship_self") -> tuple[bool, str]:
     """Teardown a shipped feature worktree if all safety checks pass."""
     with file_lock(gc_lock_key(repo, wt)):
         ok, reason = removable(repo, wt, skip_liveness=True)
@@ -145,6 +169,7 @@ def teardown_worktree(repo: Path, wt: Path, feature_id: str) -> tuple[bool, str]
         live = liveness_refusal(wt, exclude_ancestors=own)
         if live:
             return False, live
+        _log_removal(repo, Path(wt), feature_id, source)
         try:
             git_run(repo, "worktree", "remove", "--force", str(wt))
         except GitError as e:
@@ -516,6 +541,12 @@ def main() -> int:
                         "(.release.json, .claude/*_backlog/, .claude/state/)")
     p.add_argument("--keep-worktree", action="store_true",
                    help="keep feature worktree after shipping (do not tear down)")
+    p.add_argument("--sweep-siblings", action="store_true",
+                   help="also remove other shipped worktrees that are idle and removable "
+                        "(off by default)")
+    p.add_argument("--no-sweep-siblings", action="store_true",
+                   help="never sweep sibling worktrees, even with --sweep-siblings "
+                        "(same as PSRW_NO_SIBLING_SWEEP=1)")
     args = p.parse_args()
     if args.no_gate_cache:
         os.environ["PSRW_GATE_CACHE"] = "off"
@@ -645,9 +676,10 @@ def main() -> int:
         else:
             print(f"\nℹ️  Worktree {cwd.name} kept: {reason}")
             warn_surviving_processes(cwd)
-        # Opportunistically sweep any earlier shipped worktrees that are now idle and removable
+        no_sweep = (args.no_sweep_siblings
+                    or os.environ.get("PSRW_NO_SIBLING_SWEEP", "").strip().lower() in ("1", "true", "yes"))
         wt_root = repo / ".claude" / "worktrees"
-        if wt_root.is_dir():
+        if args.sweep_siblings and not no_sweep and wt_root.is_dir():
             for other_wt in sorted(wt_root.iterdir()):
                 if not other_wt.is_dir() or other_wt.name == "_release" or other_wt.resolve() == cwd.resolve():
                     continue
@@ -658,9 +690,9 @@ def main() -> int:
                         fid_other = m.get("feature", "")
                     except Exception:
                         fid_other = ""
-                    ok_rm, _ = teardown_worktree(repo, other_wt, fid_other)
+                    ok_rm, _ = teardown_worktree(repo, other_wt, fid_other, source="ship_sibling_sweep")
                     if ok_rm:
-                        print(f"🧹 Opportunistically removed previously-shipped worktree: {other_wt.name}")
+                        print(f"🧹 Swept previously-shipped worktree: {other_wt.name}")
     else:
         print(f"\nℹ️  Worktree {cwd.name} kept (--keep-worktree).")
         warn_surviving_processes(cwd)
