@@ -22,9 +22,9 @@ Clean tree, run from inside the claimed feature worktree.
   instead of racing rebuilds. Also when you are mid-sweep and will deploy at the end.
 - `--deploy` — force the deploy. An interactive run prompts `[Y/n]`; without a TTY the
   default is to deploy.
-- `--no-sync-main` — skip the automatic absorption of `main` (hotfixes). By default,
-  `ship` automatically merges `origin/main` into `release/<v>` under lock before merging the
-  feature, verifying the combined tree with Gate 1.
+- `--no-sync-main` — skip absorbing `main` (hotfixes): by default ship merges `origin/main`
+  into `release/<v>` under lock before the feature, and Gate 1 verifies the combined tree.
+- `--allow-backlog-only` — ship a bookkeeping-only diff ([integrity guards](../../engine/ps-release-workflow/docs/lifecycle.md#gates)).
 - You never need `--no-deploy` for a non-local kubectl context: the deploy script
   self-refuses those.
 

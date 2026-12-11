@@ -243,7 +243,9 @@ linked to `~/.claude/hooks/`) is registered the same way; see that skill's `SKIL
   `main` advanced while CI ran); `psrw sync-main` does it on demand (`--strict` refuses
   when `origin/main` cannot be fetched), `psrw sync` pulls `release/<v>` into an in-flight
   feature worktree, and `psrw status` flags a release that is behind `main`. Emergency
-  bypasses: `--no-sync-main` (ship) and `--allow-stale-main` (promote). Each skill's
+  bypasses: `--no-sync-main` (ship) and `--allow-stale-main` (promote). Ship and promote also
+  refuse a detached/wrong-branch worktree and an empty or bookkeeping-only diff
+  (`--allow-backlog-only` to override). Each skill's
   `SKILL.md` documents its preconditions.
 
 ### Automatic knowledge retrieval (I-039 slice 1)

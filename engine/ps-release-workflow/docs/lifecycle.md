@@ -87,6 +87,33 @@ auto-merged over the release's own copy; its command keeps the release's copy of
 paths (`git merge --no-commit`, then `git checkout HEAD -- <paths>`). A failed fetch warns
 that the comparison uses the last-fetched `origin/main`.
 
+### Release integrity guards
+
+`lib/release_integrity.py` refuses, read-only, the ships and promotes that would silently lose
+code or land an empty release. Bookkeeping means `.release.json` and `.claude/{idea,refined,epic}_backlog/`
+and `.claude/state/` (the same paths main sync treats as bookkeeping); other `.claude/` files such
+as `team-org.json` or `skills/` count as real changes.
+
+- **Ship, before Gate 1:** the feature worktree must be attached to `feat/<F-NNN>` at that
+  branch's tip (a detached HEAD prints a recovery command that never moves the branch backwards),
+  and the tip must be at least one commit and one net changed file ahead of `release/<v>`, not
+  only bookkeeping. A feature already catalogued shipped whose recorded `shipped_sha` (full or
+  short) is the tip and is merged re-ships idempotently, and so does a tip already merged as a
+  branch whose catalog write was lost to a crash (it then records the new `shipped_sha`). A release ref that does not resolve fails
+  closed. Under the `_release` lock, right before the merge, ship re-checks that the worktree HEAD
+  and the branch still equal the guarded tip, then re-runs the whole guard against the release
+  HEAD after the main sync, so a branch moved during Gate 1, or a tip another ship or sync already
+  absorbed, is refused and the release reset to its pre-ship head. "Changed" means what the merge
+  would change on `release/<v>` (via `git merge-tree`), so commits the release already has never count.
+- **Promote, before the deploy and Gate 2:** `release/<v>` must differ from `main` by more than
+  bookkeeping, and every refined-catalog row shipped on this release needs a `shipped_sha` that
+  exists, is merged into `release/<v>`, and is not already on `main`. Rows with no release recorded
+  (legacy) may lack `shipped_sha`; rows of other releases are ignored. A refusal raises
+  `ReleaseIntegrityError` (Gate 2 never ran).
+- `--allow-backlog-only` (both verbs) is the escape hatch for an intentional bookkeeping-only
+  ship or promote. On ship it never bypasses the worktree/branch or empty-diff checks; on promote
+  it also skips every per-feature `shipped_sha` check (an empty diff still refuses).
+
 ### Epic gates: G-E2 and G-E3
 
 An **epic** (`E-NNN`) is one outcome delivered by several features. Its gates run a
