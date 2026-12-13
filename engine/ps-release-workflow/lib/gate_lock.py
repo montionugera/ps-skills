@@ -17,14 +17,10 @@ _DEFAULT_LOCK_DIR = Path.home() / ".cache/psrw/gate-locks"
 LOCK_DIR = _DEFAULT_LOCK_DIR
 SLOTS = 2
 DEFAULT_TIMEOUT = 120.0
-SWAP_PRESSURE = 0.70
-SWAP_CRITICAL = 0.85
 PRESSURE_LEVEL_CRITICAL = 4
 MEMORY_FREE_MIN_PCT = 20
-SWAP_USED_MAX_MB = 16384
 LOAD_PER_CPU_MAX = 2.0
 TELEMETRY_TIMEOUT = 5
-_UNIT_MB = {"K": 1 / 1024, "M": 1.0, "G": 1024.0}
 _announced = False
 
 
@@ -48,17 +44,6 @@ def _simulator_booted() -> bool:
     return "(Booted)" in out
 
 
-def _swap_used_fraction():
-    """Linux only: fraction of swap in use, or None when there is no swap or it cannot be read."""
-    try:
-        info = dict(re.findall(r"^(Swap\w+):\s+(\d+)", Path("/proc/meminfo").read_text(), re.M))
-        total = float(info["SwapTotal"])
-        used = total - float(info["SwapFree"])
-    except (OSError, KeyError, ValueError):
-        return None
-    return used / total if total > 0 else None
-
-
 def _telemetry(name, fallback, *args):
     for exe in dict.fromkeys(filter(None, (shutil.which(name), fallback))):
         try:
@@ -76,22 +61,19 @@ def _darwin_pressure():
     m = re.search(r"memory free percentage:\s*(\d+)%",
                   _telemetry("memory_pressure", "/usr/bin/memory_pressure", "-Q"), re.I)
     free = int(m[1]) if m else None
-    m = re.search(r"used\s*=\s*([\d.]+)\s*([KMG])", _telemetry("sysctl", "/usr/sbin/sysctl", "-n", "vm.swapusage"))
-    swap_mb = float(m[1]) * _UNIT_MB[m[2]] if m else None
     try:
         load = os.getloadavg()[0]
     except OSError:
         load = None
     ncpu = os.cpu_count() or 1
     missing = [n for n, v in (("vm_pressure_level", level), ("memory_pressure", free),
-                              ("vm.swapusage", swap_mb), ("loadavg", load)) if v is None]
+                              ("loadavg", load)) if v is None]
     if missing:
         return True, "macOS telemetry unreadable (" + ", ".join(missing) + "), failing closed"
-    summary = f"vm_pressure_level={level}, free={free}%, swap={swap_mb:.0f}MB, load={load:.1f}/{ncpu}"
+    summary = f"vm_pressure_level={level}, free={free}%, load={load:.1f}/{ncpu}"
     triggers = [t for t, hit in (
         (f"vm_pressure_level={level}", level >= PRESSURE_LEVEL_CRITICAL),
         (f"free={free}%", free < MEMORY_FREE_MIN_PCT),
-        (f"swap={swap_mb:.0f}MB", swap_mb >= SWAP_USED_MAX_MB),
         (f"load={load:.1f}/{ncpu}", load >= LOAD_PER_CPU_MAX * ncpu),
     ) if hit]
     if triggers:
@@ -99,20 +81,29 @@ def _darwin_pressure():
     return False, summary
 
 
-def _memory_pressured(swap_limit):
-    """(is_pressured, reason). macOS reads four live signals; Linux compares swap use to swap_limit."""
+def _linux_pressure():
+    try:
+        load = os.getloadavg()[0]
+    except OSError:
+        return False, "load unknown"
+    ncpu = os.cpu_count() or 1
+    summary = f"load={load:.1f}/{ncpu}"
+    if load >= LOAD_PER_CPU_MAX * ncpu:
+        return True, f"cpu load: {summary}"
+    return False, summary
+
+
+def _memory_pressured(_unused=None):
+    """(is_pressured, reason). macOS reads pressure/free/load; Linux checks load. Swap never clamps slots."""
     if sys.platform == "darwin":
         return _darwin_pressure()
-    swap = _swap_used_fraction()
-    if swap is not None and swap > swap_limit:
-        return True, f"swap {swap:.0%} used (> {swap_limit:.0%})"
-    return False, "swap " + ("unknown" if swap is None else f"{swap:.0%} used")
+    return _linux_pressure()
 
 
 def _auto_slots():
     if _simulator_booted():
         return 1, "an iOS simulator is booted"
-    pressured, reason = _memory_pressured(SWAP_PRESSURE)
+    pressured, reason = _memory_pressured()
     return (1, reason) if pressured else (2, "no booted simulator, " + reason)
 
 
@@ -124,7 +115,7 @@ def _slots_from_env():
     clamped = False
     try:
         env_slots = max(1, int(raw))
-        pressured, why = _memory_pressured(SWAP_CRITICAL) if env_slots >= 2 else (False, "")
+        pressured, why = _memory_pressured() if env_slots >= 2 else (False, "")
         if pressured:
             slots = 1
             clamped = True

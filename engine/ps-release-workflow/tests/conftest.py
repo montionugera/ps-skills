@@ -41,7 +41,7 @@ def _isolate_gate_locks(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(gate_lock, "LOCK_DIR", tmp_path / "_gate_locks")
     # Never probe the real Mac (xcrun, memory telemetry) from tests; subprocess gates read the env.
     monkeypatch.setattr(gate_lock, "_auto_slots", lambda: (2, "test default"))
-    monkeypatch.setattr(gate_lock, "_memory_pressured", lambda _limit: (False, "test default"))
+    monkeypatch.setattr(gate_lock, "_memory_pressured", lambda *_args: (False, "test default"))
     monkeypatch.setenv("PSRW_GATE_SLOTS", "2")
     monkeypatch.delenv("PSRW_GATE_TIMES", raising=False)
 
