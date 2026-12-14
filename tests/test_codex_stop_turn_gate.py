@@ -456,26 +456,26 @@ def test_claude_stop_announce_gate_emits_unified_zero_raw_text_schema(tmp_path: 
     assert rows[-1]["reason_code"] == "exempt_optional"
 
 
-def test_active_children_not_bypassed_by_r0_and_innocent_prose_still_flagged(tmp_path: Path) -> None:
+def test_r0_and_user_stop_exempt_even_with_active_children_and_innocent_prose_still_flagged(tmp_path: Path) -> None:
     db = _make_state_db(
         tmp_path / "state_5.sqlite",
         threads=[("sess-r0", 0, "gpt-6.3-astra", "high"), ("child-live", 0, "gpt-6.3-astra", "high")],
         edges=[("sess-r0", "child-live", "open")],
     )
     events = tmp_path / "turn-gate-events.jsonl"
-    # Active child takes precedence over R0/billing prose
+    # R0 / user-stop MUST NOT be blocked even when active children exist
     _, out1 = _run_codex_gate(
         {
             "session_id": "sess-r0",
             "turn_id": "t-r0",
             "stop_hook_active": False,
-            "last_assistant_message": "Checked R0 billing approval status.",
+            "last_assistant_message": "Stopped as requested. Awaiting your approval for R0 prod deploy.",
         },
         state_db=db,
         events_path=events,
         mode="enforce",
     )
-    assert out1.get("decision") == "block"
+    assert out1 == {}
 
     # Innocent mention of "secrets" / "billing" without R0 action does not exempt announce
     db_empty = _make_state_db(tmp_path / "empty.sqlite", threads=[], edges=[])
@@ -492,9 +492,59 @@ def test_active_children_not_bypassed_by_r0_and_innocent_prose_still_flagged(tmp
     )
     assert out2 == {}
     rows = _read_events(events)
-    assert rows[0]["reason_code"] == "active_session_children"
+    assert rows[0]["would_block"] is False
+    assert rows[0]["reason_code"] == "exempt_r0_or_stop"
     assert rows[1]["would_block"] is True
     assert rows[1]["reason_code"] == "announce_without_tool"
+
+
+def test_zero_raw_text_sanitization_and_preserve_sibling_aios_hook() -> None:
+    rec = core.sanitize_event_record(
+        {
+            "ts": "NOT_A_TS secret prompt text",
+            "provider": "codex raw secret",
+            "model": "gpt-6.3 secret prompt leak",
+            "effort": "high secret leak",
+            "session_id": "sess with raw secret text",
+            "turn_id": "turn with raw secret text",
+            "hook_pass": 1,
+            "mode": "log_only",
+            "decision": "allow",
+            "would_block": False,
+            "reason_code": "User said: my api key is sk-12345",
+            "active_session_children": 0,
+            "stop_hook_active": False,
+        }
+    )
+    dumped = json.dumps(rec)
+    assert "secret" not in dumped
+    assert "sk-12345" not in dumped
+    assert rec["provider"] == "unknown"
+    assert rec["model"] == "unknown"
+    assert rec["effort"] == "unknown"
+    assert rec["reason_code"] == "unknown"
+    assert rec["session_id"].startswith("sha256:")
+    assert rec["turn_id"].startswith("sha256:")
+
+    # Sibling AIOS hook in the same Stop group must NEVER be wiped out
+    hooks_doc = {
+        "hooks": {
+            "Stop": [
+                {
+                    "hooks": [
+                        {"type": "command", "command": "python3 ~/.codex/hooks/codex_local_stop.py", "timeout": 10},
+                        {"type": "command", "command": "python3 old/codex_stop_turn_gate.py", "timeout": 5},
+                    ]
+                }
+            ]
+        }
+    }
+    updated = core.append_codex_stop_hook(hooks_doc, "python3 new/codex_stop_turn_gate.py", timeout=10)
+    cmds = [h["command"] for h in updated["hooks"]["Stop"][0]["hooks"]]
+    assert cmds == [
+        "python3 ~/.codex/hooks/codex_local_stop.py",
+        "python3 new/codex_stop_turn_gate.py",
+    ]
 
 
 def test_state_db_error_recorded_on_empty_message_and_bool_hook_pass_ignored(tmp_path: Path) -> None:

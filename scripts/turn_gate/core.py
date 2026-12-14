@@ -7,6 +7,7 @@ from __future__ import annotations
 import contextlib
 import copy
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -36,6 +37,33 @@ ALLOWED_EVENT_KEYS = (
     "active_session_children",
     "stop_hook_active",
 )
+
+VALID_PROVIDERS = frozenset({"claude", "codex", "agy", "unknown"})
+VALID_REASON_CODES = frozenset(
+    {
+        "stop_hook_active",
+        "exempt_aios_incomplete",
+        "active_session_children",
+        "exempt_r0_or_stop",
+        "exempt_openbot_callback",
+        "empty_message",
+        "pending_background",
+        "polite_pause_th",
+        "exempt_question",
+        "exempt_optional",
+        "announce_without_tool",
+        "clean",
+        "adapter_error_fail_open",
+        "state_db_error_fail_open",
+        "aios_error",
+        "trust_skip_error",
+        "unknown",
+    }
+)
+_SAFE_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
+_SAFE_MODEL_RE = re.compile(r"^[A-Za-z0-9._:/-]{1,80}$")
+_SAFE_EFFORT_RE = re.compile(r"^[A-Za-z0-9._-]{1,32}$")
+_SAFE_TS_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$")
 
 ANNOUNCE_RE = re.compile(
     r"(🚧"
@@ -70,7 +98,8 @@ R0_EXEMPT_RE = re.compile(
     r"|\bAskUserQuestion\b"
     r"|\bstopped?\s+(?:as|per)\s+(?:your\s+)?request(?:ed)?\b"
     r"|\bpaus(?:ing|ed)\s+(?:as|per)\s+(?:your\s+)?request(?:ed)?\b"
-    r"|\bawaiting\s+(?:your\s+)?(?:approval|confirmation|decision)\b)",
+    r"|\bawaiting\s+(?:your\s+)?(?:approval|confirmation|decision)\b"
+    r"|หยุด(?:ทำงาน)?(?:ตามคำสั่ง|แล้วครับ|แล้วค่ะ)|ยกเลิกตามคำสั่ง|รอการยืนยัน|ขออนุมัติ)",
     re.I,
 )
 
@@ -130,6 +159,12 @@ def evaluate_turn_message(
     if text and AIOS_INCOMPLETE_RE.match(text):
         return EvaluationResult(would_block=False, reason_code="exempt_aios_incomplete")
 
+    if text and R0_EXEMPT_RE.search(text):
+        return EvaluationResult(would_block=False, reason_code="exempt_r0_or_stop")
+
+    if text and OPENBOT_CALLBACK_RE.search(text):
+        return EvaluationResult(would_block=False, reason_code="exempt_openbot_callback")
+
     if active_session_children > 0:
         return EvaluationResult(
             would_block=True,
@@ -140,12 +175,6 @@ def evaluate_turn_message(
                 "Call wait on your active same-session child thread(s) before ending the turn."
             ),
         )
-
-    if text and R0_EXEMPT_RE.search(text):
-        return EvaluationResult(would_block=False, reason_code="exempt_r0_or_stop")
-
-    if text and OPENBOT_CALLBACK_RE.search(text):
-        return EvaluationResult(would_block=False, reason_code="exempt_openbot_callback")
 
     if not text:
         return EvaluationResult(would_block=False, reason_code="empty_message")
@@ -300,18 +329,37 @@ def build_event_record(
     ts: str | None = None,
 ) -> dict[str, Any]:
     """Construct a strict zero-raw-text telemetry record containing ONLY allowed fields."""
+    def _clean_id(val: str | None) -> str:
+        s = str(val or "").strip()
+        if not s:
+            return ""
+        if _SAFE_ID_RE.match(s):
+            return s
+        return "sha256:" + hashlib.sha256(s.encode("utf-8")).hexdigest()[:16]
+
+    def _clean_token(val: str | None, pattern: re.Pattern[str], default: str = "unknown") -> str:
+        s = str(val or "").strip()
+        return s if s and pattern.match(s) else default
+
+    ts_s = str(ts or "").strip()
+    safe_ts = ts_s if ts_s and _SAFE_TS_RE.match(ts_s) else utc_now_iso()
+    prov_s = str(provider or "unknown").strip().lower()
+    safe_provider = prov_s if prov_s in VALID_PROVIDERS else "unknown"
+    rc_s = str(reason_code or "unknown").strip()
+    safe_reason = rc_s if rc_s in VALID_REASON_CODES else "unknown"
+
     return {
-        "ts": ts or utc_now_iso(),
-        "provider": str(provider or "unknown"),
-        "model": str(model or "unknown"),
-        "effort": str(effort or "unknown"),
-        "session_id": str(session_id or ""),
-        "turn_id": str(turn_id or ""),
+        "ts": safe_ts,
+        "provider": safe_provider,
+        "model": _clean_token(model, _SAFE_MODEL_RE, "unknown"),
+        "effort": _clean_token(effort, _SAFE_EFFORT_RE, "unknown"),
+        "session_id": _clean_id(session_id),
+        "turn_id": _clean_id(turn_id),
         "hook_pass": int(hook_pass),
         "mode": str(mode if mode in VALID_MODES else "log_only"),
         "decision": "block" if decision == "block" else "allow",
         "would_block": bool(would_block),
-        "reason_code": str(reason_code or "unknown"),
+        "reason_code": safe_reason,
         "active_session_children": max(0, int(active_session_children)),
         "stop_hook_active": bool(stop_hook_active),
     }
@@ -392,14 +440,21 @@ def append_codex_stop_hook(
     stop_list = hooks.setdefault("Stop", [])
     entry = build_codex_stop_hook_entry(command, timeout=timeout)
 
+    new_hook_item = entry["hooks"][0]
     for idx, existing in enumerate(stop_list):
         sub_hooks = existing.get("hooks") if isinstance(existing, dict) else None
-        if isinstance(sub_hooks, list) and any(
-            isinstance(h, dict) and marker in str(h.get("command", ""))
-            for h in sub_hooks
-        ):
-            stop_list[idx] = entry
-            return updated
+        if isinstance(sub_hooks, list):
+            matched_indices = [
+                h_idx for h_idx, h in enumerate(sub_hooks)
+                if isinstance(h, dict) and marker in str(h.get("command", ""))
+            ]
+            if matched_indices:
+                if len(sub_hooks) == len(matched_indices):
+                    stop_list[idx] = entry
+                else:
+                    for h_idx in matched_indices:
+                        sub_hooks[h_idx] = copy.deepcopy(new_hook_item)
+                return updated
 
     stop_list.append(entry)
     return updated

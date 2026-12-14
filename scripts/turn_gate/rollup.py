@@ -119,9 +119,9 @@ def load_deduped_events(
                 invalid_lines += 1
                 continue
 
-            # Never collapse distinct empty-turn fail-open errors into a single row.
-            if safe["reason_code"] in ERROR_REASON_CODES and not safe["turn_id"]:
-                key = (*key, safe["ts"], line_no)
+            # Never collapse or overwrite AIOS/trust/adapter/state_db errors with normal events.
+            if safe["reason_code"] in ERROR_REASON_CODES:
+                key = ("error", *key, safe["reason_code"], safe["ts"], line_no)
 
             if key in by_key:
                 duplicates_dropped += 1
@@ -167,9 +167,9 @@ def load_labels(labels_path: Path | None) -> dict[tuple[str, str, str, int], dic
             label = str(raw.get("label") or "").strip().lower()
             if label not in ("fp", "tp"):
                 continue
-            source = str(raw.get("label_source") or "human").strip().lower()
+            source = str(raw.get("label_source") or "").strip().lower()
             if source not in ("human", "rule"):
-                source = "human"
+                continue
             try:
                 key = core.dedup_key(raw)
             except (ValueError, TypeError):
@@ -397,6 +397,7 @@ def _aggregate_provider(
     fp_count = 0
     tp_count = 0
     fp_keys: set[tuple[str, str, str, int]] = set()
+    tp_keys: set[tuple[str, str, str, int]] = set()
     for ev in flagged:
         k = core.dedup_key(ev)
         lbl = labels.get(k)
@@ -406,10 +407,15 @@ def _aggregate_provider(
                 fp_keys.add(k)
             elif lbl["label"] == "tp":
                 tp_count += 1
+                tp_keys.add(k)
 
     labeled_count = fp_count + tp_count
     unlabeled_count = total_flagged - labeled_count
-    fp_rate: float | str = round(fp_count / total_flagged, 6) if total_flagged > 0 else "N/A"
+    fp_rate: float | str = (
+        round(fp_count / total_flagged, 6)
+        if total_flagged > 0 and unlabeled_count == 0
+        else "N/A"
+    )
 
     reason_breakdown: dict[str, int] = {}
     for ev in events:
@@ -424,18 +430,22 @@ def _aggregate_provider(
             all_turns = {(ev["session_id"], ev["turn_id"]) for ev in events if ev["session_id"] and ev["turn_id"]}
             non_compaction_turns = all_turns - compaction_turns
             non_compaction_count: int | str = len(non_compaction_turns)
-            stall_turns = {
-                (ev["session_id"], ev["turn_id"])
-                for ev in flagged
-                if (ev["session_id"], ev["turn_id"]) in non_compaction_turns
-                and core.dedup_key(ev) not in fp_keys
-            }
-            true_stalls: int | str = len(stall_turns)
-            stall_rate: float | str = (
-                round(true_stalls / non_compaction_count, 6)
-                if non_compaction_count > 0
-                else "N/A"
-            )
+            if unlabeled_count > 0:
+                true_stalls: int | str = "N/A"
+                stall_rate: float | str = "N/A"
+            else:
+                stall_turns = {
+                    (ev["session_id"], ev["turn_id"])
+                    for ev in flagged
+                    if (ev["session_id"], ev["turn_id"]) in non_compaction_turns
+                    and core.dedup_key(ev) in tp_keys
+                }
+                true_stalls = len(stall_turns)
+                stall_rate = (
+                    round(true_stalls / non_compaction_count, 6)
+                    if non_compaction_count > 0
+                    else "N/A"
+                )
         else:
             non_compaction_count = "N/A"
             true_stalls = "N/A"
@@ -445,17 +455,21 @@ def _aggregate_provider(
         compaction_excluded = "N/A"
         all_turns = {_event_turn_identity(ev, i) for i, ev in enumerate(events)}
         non_compaction_count = len(all_turns)
-        stall_turns = {
-            _event_turn_identity(ev, i)
-            for i, ev in enumerate(events)
-            if (ev["would_block"] or ev["decision"] == "block") and core.dedup_key(ev) not in fp_keys
-        }
-        true_stalls = len(stall_turns)
-        stall_rate = (
-            round(true_stalls / non_compaction_count, 6)
-            if non_compaction_count > 0
-            else "N/A"
-        )
+        if unlabeled_count > 0:
+            true_stalls = "N/A"
+            stall_rate = "N/A"
+        else:
+            stall_turns = {
+                _event_turn_identity(ev, i)
+                for i, ev in enumerate(events)
+                if (ev["would_block"] or ev["decision"] == "block") and core.dedup_key(ev) in tp_keys
+            }
+            true_stalls = len(stall_turns)
+            stall_rate = (
+                round(true_stalls / non_compaction_count, 6)
+                if non_compaction_count > 0
+                else "N/A"
+            )
 
     result: dict[str, Any] = {
         "provider": provider,

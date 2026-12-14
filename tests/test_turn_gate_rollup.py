@@ -172,7 +172,7 @@ def test_dedup_zero_raw_text_and_unverifiable_compaction_stays_na(tmp_path: Path
     assert codex["stall_rate"] == "N/A"
     assert codex["denominators"]["total_would_block_or_block"] == 1
     assert codex["denominators"]["unlabeled_count"] == 1
-    assert codex["fp_rate"] == 0.0
+    assert codex["fp_rate"] == "N/A"  # incomplete labels -> fail-closed N/A
 
     dumped = json.dumps(p1) + "\n" + rollup.format_summary(p1)
     assert secret_prompt not in dumped
@@ -552,3 +552,71 @@ def test_unknown_provider_malformed_lines_archived_parents_and_distinct_fail_ope
     assert codex["aios_or_trust_error_count"] == 2  # distinct empty-turn fail-open errors preserved
     assert codex["denominators"]["total_would_block_or_block"] == 0  # cursor event did not pollute codex
 
+
+
+def test_dedup_preserves_trust_error_and_rejects_unverified_label_source(tmp_path: Path) -> None:
+    events_path = tmp_path / "events.jsonl"
+    labels_path = tmp_path / "labels.jsonl"
+    _write_jsonl(
+        events_path,
+        [
+            {
+                "ts": "2026-12-14T11:00:00Z",
+                "provider": "codex",
+                "model": "gpt-6.3-astra",
+                "effort": "high",
+                "session_id": "s-err",
+                "turn_id": "t-1",
+                "hook_pass": 1,
+                "mode": "log_only",
+                "decision": "allow",
+                "would_block": False,
+                "reason_code": "trust_skip_error",
+                "active_session_children": 0,
+                "stop_hook_active": False,
+            },
+            {
+                "ts": "2026-12-14T11:00:05Z",
+                "provider": "codex",
+                "model": "gpt-6.3-astra",
+                "effort": "high",
+                "session_id": "s-err",
+                "turn_id": "t-1",
+                "hook_pass": 1,
+                "mode": "log_only",
+                "decision": "allow",
+                "would_block": True,
+                "reason_code": "announce_without_tool",
+                "active_session_children": 0,
+                "stop_hook_active": False,
+            },
+        ],
+    )
+    # Invalid label_source must be rejected (not coerced to "human")
+    _write_jsonl(
+        labels_path,
+        [
+            {
+                "provider": "codex",
+                "session_id": "s-err",
+                "turn_id": "t-1",
+                "hook_pass": 1,
+                "label": "fp",
+                "label_source": "auto_untrusted",
+            }
+        ],
+    )
+    payload = rollup.build_dashboard_payload(
+        events_path=events_path,
+        labels_path=labels_path,
+        codex_state_db=None,
+        openbot_db=None,
+        now_iso="2026-12-14T12:00:00Z",
+    )
+    codex = payload["providers"]["codex"]
+    assert codex["aios_or_trust_error_count"] == 1
+    assert codex["denominators"]["labeled_count"] == 0
+    assert codex["denominators"]["unlabeled_count"] == 1
+    assert codex["fp_rate"] == "N/A"
+    assert codex["denominators"]["true_stalls"] == "N/A"
+    assert codex["stall_rate"] == "N/A"
