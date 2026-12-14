@@ -114,3 +114,28 @@ def test_merge_base_exit_128_fails_closed(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(subprocess, "run", fake_run)
     v = check_pnpm_policy(repo)
     assert any("merge_base:exit=128" in item for item in v)
+
+
+def test_head_probe_exit_128_fails_closed_while_unborn_repo_passes(tmp_path: Path, monkeypatch) -> None:
+    unborn = tmp_path / "unborn"
+    unborn.mkdir()
+    _git(unborn, "init", "-b", "main")
+    assert check_pnpm_policy(unborn) == []
+
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    _git(repo, "checkout", "-b", "feat/F-005")
+    (repo / ".github" / "workflows").mkdir(parents=True)
+    (repo / ".github" / "workflows" / "ci.yml").write_text("steps:\n  - run: npm ci\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "leak")
+    real_run = subprocess.run
+
+    def fake_run(cmd, *args, **kwargs):
+        if isinstance(cmd, list) and cmd[-3:] == ["--verify", "--quiet", "HEAD"]:
+            return subprocess.CompletedProcess(cmd, 128, stdout="", stderr="fatal: bad HEAD")
+        return real_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    v = check_pnpm_policy(repo)
+    assert any("rev_parse_head_probe:exit=128" in item for item in v)

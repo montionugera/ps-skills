@@ -89,20 +89,24 @@ def check_pnpm_policy(tree: Path, *, base_ref: str | None = None) -> list[str]:
 
     # 2. Working tree vs HEAD + feature branch vs base_ref (or origin/main|main)
     diff_specs: list[list[str]] = []
-    has_head = subprocess.run(
+    head_probe = subprocess.run(
         ["git", "-C", str(root), "rev-parse", "--verify", "--quiet", "HEAD"],
         capture_output=True, text=True, timeout=5, check=False,
-    ).returncode == 0
-    if has_head:
+    )
+    if head_probe.returncode == 0:
         diff_specs.append(["HEAD"])
         target = base_ref
         if not target:
             for cand in ("origin/main", "main", "origin/master", "master"):
-                if subprocess.run(
+                cand_probe = subprocess.run(
                     ["git", "-C", str(root), "rev-parse", "--verify", "--quiet", cand],
                     capture_output=True, text=True, timeout=5, check=False,
-                ).returncode == 0:
+                )
+                if cand_probe.returncode == 0:
                     target = cand
+                    break
+                if cand_probe.returncode != 1:
+                    add(f"pnpm_guard_git_error:rev_parse_base_probe:exit={cand_probe.returncode}")
                     break
         if target:
             mb = subprocess.run(
@@ -119,8 +123,10 @@ def check_pnpm_policy(tree: Path, *, base_ref: str | None = None) -> list[str]:
                 add(f"pnpm_guard_git_error:rev_parse_head:exit={head_sha.returncode}")
             elif mb.stdout.strip() != head_sha.stdout.strip():
                 diff_specs.append([f"{mb.stdout.strip()}..HEAD"])
-    else:
+    elif head_probe.returncode == 1:
         diff_specs.append(["--cached"])
+    else:
+        add(f"pnpm_guard_git_error:rev_parse_head_probe:exit={head_probe.returncode}")
 
     for spec in diff_specs:
         ns = subprocess.run(
