@@ -22,9 +22,9 @@ job_ps_interactive_learning_builder() {
 }
 
 job_ps_commu_react_template() {
-  (cd skills/ps-commu-explain/assets/template-react && npm ci)
-  (cd skills/ps-commu-explain/assets/template-react && npx tsc --noEmit)
-  (cd skills/ps-commu-explain/assets/template-react && npm run build)
+  (cd skills/ps-commu-explain/assets/template-react && pnpm install --frozen-lockfile --prefer-offline)
+  (cd skills/ps-commu-explain/assets/template-react && pnpm exec tsc --noEmit)
+  (cd skills/ps-commu-explain/assets/template-react && pnpm run build)
 }
 
 job_vault_engine() {

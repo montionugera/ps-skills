@@ -33,6 +33,7 @@ from lib import gate_times
 from lib.sccache_env import apply_sccache_env
 from lib.gate_lock import LIGHT_WARN_SECS, gate_slot, refuse_inside_slot, weight_for
 from lib.hooks import HookPathError, resolve_hook
+from lib.pnpm_guard import check_pnpm_policy
 from lib.main_sync import (
     _BOOKKEEPING_DIRS, _BOOKKEEPING_FILE,
     MainSyncConflictError, missing_main_commits, resolve_main_ref, sync_main_into_release,
@@ -72,6 +73,11 @@ def _run_precheck(tree: Path, *, gate_base: str | None = None, feature: str | No
     `gate_weight` is read from `weight_tree` when given: ship passes the _release
     worktree there, so an unmerged feature cannot pick its own pool.
     """
+    pnpm_violations = check_pnpm_policy(tree, base_ref=gate_base)
+    if pnpm_violations:
+        sample = "; ".join(pnpm_violations[:5])
+        print(f"❌ Gate 1 REFUSED — pnpm-only policy violation: {sample}", file=sys.stderr)
+        raise GateFailedError(f"pnpm-only policy violation: {sample}")
     try:
         precheck = resolve_hook(tree, "precheck")
     except HookPathError as e:
