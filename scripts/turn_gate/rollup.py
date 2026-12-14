@@ -119,9 +119,9 @@ def load_deduped_events(
                 invalid_lines += 1
                 continue
 
-            # Never collapse or overwrite AIOS/trust/adapter/state_db errors with normal events.
+            # Separate AIOS/trust/adapter/state_db errors from normal events, while deduplicating identical error lines.
             if safe["reason_code"] in ERROR_REASON_CODES:
-                key = ("error", *key, safe["reason_code"], safe["ts"], line_no)
+                key = ("error", *key, safe["reason_code"], safe["ts"])
 
             if key in by_key:
                 duplicates_dropped += 1
@@ -275,7 +275,7 @@ def _inspect_codex_compaction_records(
                         saw_turn_schema = True
                         verified_turn_ids.add(turn_id)
                         compaction_turns.add((sid, turn_id))
-                    elif top_type == "event_msg" and p_type in ("task_started", "task_complete", "item_completed"):
+                    elif top_type == "event_msg" and p_type == "task_complete":
                         if turn_id:
                             saw_turn_schema = True
                             verified_turn_ids.add(turn_id)

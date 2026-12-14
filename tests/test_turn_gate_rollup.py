@@ -620,3 +620,114 @@ def test_dedup_preserves_trust_error_and_rejects_unverified_label_source(tmp_pat
     assert codex["fp_rate"] == "N/A"
     assert codex["denominators"]["true_stalls"] == "N/A"
     assert codex["stall_rate"] == "N/A"
+
+
+def test_task_started_only_stays_na_and_duplicate_trust_error_dedups_to_one(tmp_path: Path) -> None:
+    rollout_file = tmp_path / "rollout-started-only.jsonl"
+    _write_jsonl(
+        rollout_file,
+        [{"type": "event_msg", "payload": {"type": "task_started", "turn_id": f"t-{i}"}} for i in range(20)],
+    )
+    codex_db = _make_codex_db(
+        tmp_path / "state_5.sqlite",
+        threads=[("sess-start", str(rollout_file), 0)],
+        edges=[],
+    )
+    events = []
+    for i in range(19):
+        events.append({
+            "ts": f"2026-12-14T11:{i:02d}:00Z",
+            "provider": "codex",
+            "model": "gpt-6.3-astra",
+            "effort": "high",
+            "session_id": "sess-start",
+            "turn_id": f"t-{i}",
+            "hook_pass": 1,
+            "mode": "log_only",
+            "decision": "allow",
+            "would_block": False,
+            "reason_code": "clean",
+            "active_session_children": 0,
+            "stop_hook_active": False,
+        })
+    events.append({
+        "ts": "2026-12-14T11:19:00Z",
+        "provider": "codex",
+        "model": "gpt-6.3-astra",
+        "effort": "high",
+        "session_id": "sess-start",
+        "turn_id": "t-19",
+        "hook_pass": 1,
+        "mode": "log_only",
+        "decision": "allow",
+        "would_block": True,
+        "reason_code": "announce_without_tool",
+        "active_session_children": 0,
+        "stop_hook_active": False,
+    })
+    dup_err = {
+        "ts": "2026-12-14T11:19:05Z",
+        "provider": "codex",
+        "model": "gpt-6.3-astra",
+        "effort": "high",
+        "session_id": "sess-start",
+        "turn_id": "t-19",
+        "hook_pass": 1,
+        "mode": "log_only",
+        "decision": "allow",
+        "would_block": False,
+        "reason_code": "trust_skip_error",
+        "active_session_children": 0,
+        "stop_hook_active": False,
+    }
+    events.extend([dup_err, dict(dup_err)])
+
+    events_path = tmp_path / "events.jsonl"
+    labels_path = tmp_path / "labels.jsonl"
+    _write_jsonl(events_path, events)
+    _write_jsonl(
+        labels_path,
+        [{
+            "provider": "codex",
+            "session_id": "sess-start",
+            "turn_id": "t-19",
+            "hook_pass": 1,
+            "label": "tp",
+            "label_source": "human",
+        }],
+    )
+    payload = rollup.build_dashboard_payload(
+        events_path=events_path,
+        labels_path=labels_path,
+        codex_state_db=codex_db,
+        openbot_db=None,
+        now_iso="2026-12-14T12:00:00Z",
+        headless_hook_proof=True,
+        zero_aios_regression_proof=True,
+    )
+    codex = payload["providers"]["codex"]
+    assert codex["compaction_source_proven"] is False
+    assert codex["denominators"]["non_compaction_user_turns"] == "N/A"
+    assert codex["denominators"]["compaction_turns_excluded"] == "N/A"
+    assert codex["stall_rate"] == "N/A"
+    assert codex["aios_or_trust_error_count"] == 1
+    assert payload["pre_enforce_gate"]["eligible_for_enforce"] is False
+    assert payload["pre_enforce_gate"]["status"] == "stop_and_rollback"
+
+    # Without trust_skip_error, 20 task_started-only turns MUST still hold_log_only (never eligible_for_enforce)
+    events_no_err = [e for e in events if e["reason_code"] != "trust_skip_error"]
+    events_no_err_path = tmp_path / "events-no-err.jsonl"
+    _write_jsonl(events_no_err_path, events_no_err)
+    payload2 = rollup.build_dashboard_payload(
+        events_path=events_no_err_path,
+        labels_path=labels_path,
+        codex_state_db=codex_db,
+        openbot_db=None,
+        now_iso="2026-12-14T12:00:00Z",
+        headless_hook_proof=True,
+        zero_aios_regression_proof=True,
+    )
+    assert payload2["providers"]["codex"]["compaction_source_proven"] is False
+    assert payload2["providers"]["codex"]["denominators"]["non_compaction_user_turns"] == "N/A"
+    assert payload2["pre_enforce_gate"]["eligible_for_enforce"] is False
+    assert payload2["pre_enforce_gate"]["status"] == "hold_log_only"
