@@ -25,15 +25,63 @@ from pathlib import Path
 DEFAULT_SOURCE = "~/.claude/CLAUDE.md"
 DEFAULT_TARGET = "~/.gemini/GEMINI.md"
 LOCAL_NAME = "GEMINI.local.md"
+CODEX_PROJECT_DOC_MAX_BYTES = 65536
+PROFILES = ("agy", "codex", "claude")
+LOCAL_NAMES = {
+    "agy": "GEMINI.local.md",
+    "codex": "AGENTS.local.md",
+    "claude": "CLAUDE.local.md",
+}
 MAX_IMPORT_DEPTH = 5
 DEFAULT_MODE = 0o644  # for a target that does not exist yet
 
 _IMPORT_RE = re.compile(r"^@(\S+)$")
-_FENCE_RE = re.compile(r"^\s*(```|~~~)")
+_FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
+_TARGET_OPEN_RE = re.compile(r"<!--\s*TARGET:([a-zA-Z0-9_,\s-]+?)\s*-->")
+_TARGET_CLOSE_RE = re.compile(r"<!--\s*/TARGET\s*-->")
+_TARGET_INLINE_RE = re.compile(
+    r"<!--\s*TARGET:([a-zA-Z0-9_,\s-]+?)\s*-->(.*?)<!--\s*/TARGET\s*-->",
+    re.DOTALL,
+)
+_CODEX_TURN_HEADING_RE = re.compile(r"^#\s+Codex turn-ending\b", re.IGNORECASE)
+_TOP_HEADING_RE = re.compile(r"^#\s+\S")
+_CODEX_OVERRIDE_PHRASE_RE = re.compile(
+    r'\s*So,\s*in Codex only,\s*these override any\s+[^\n:]*?"end the turn immediately"[^\n:]*?:',
+    re.IGNORECASE,
+)
+_END_TURN_RE = re.compile(
+    r"(?<!never\s)(?<!not\s)(?<!don't\s)"
+    r"(?:(?:and\s+)?\*\*end the turn immediately\*\*|(?:and\s+)?\bend the turn immediately\b)",
+    re.IGNORECASE,
+)
+_YIELD_TURN_RE = re.compile(r"\byield the turn\b", re.IGNORECASE)
+_DISPATCH_BG_RE = re.compile(
+    r"\(\s*`?dispatch-worker`?\s*,\s*background\s*\)|\bdispatch-worker\s*,\s*background\b",
+    re.IGNORECASE,
+)
+_AGY_BANNER_BLOCK_RE = re.compile(
+    r"<!--\s*AGY Harness Tool-Mapping Banner:.*?-->\n?",
+    re.DOTALL,
+)
 
 
 class SyncError(Exception):
     pass
+
+
+def infer_profile(target: Path) -> str:
+    """Infer target agent profile from target path while preserving AGY default."""
+    name = target.name.lower()
+    parent = target.parent.name.lower()
+    if name == "agents.md" or parent in (".codex", "codex"):
+        return "codex"
+    if name == "claude.md" or parent in (".claude", "claude"):
+        return "claude"
+    return "agy"
+
+
+def default_local_for(target: Path, profile: str) -> Path:
+    return target.parent / LOCAL_NAMES.get(profile, LOCAL_NAME)
 
 
 def _display(path: Path) -> str:
@@ -42,6 +90,164 @@ def _display(path: Path) -> str:
         return "~/" + str(path.relative_to(Path.home()))
     except ValueError:
         return str(path)
+
+
+def _parse_targets(raw: str) -> set[str]:
+    return {tok.strip().lower() for tok in re.split(r"[,\s]+", raw) if tok.strip()}
+
+
+def _update_fence(line: str, fence: tuple[str, int] | None) -> tuple[str, int] | None:
+    match = _FENCE_RE.match(line)
+    if not match:
+        return fence
+    marker = match.group(1)
+    ch, length = marker[0], len(marker)
+    if fence is None:
+        return (ch, length)
+    if fence[0] == ch and length >= fence[1]:
+        return None
+    return fence
+
+
+def filter_target_blocks(text: str, profile: str) -> str:
+    """Resolve `<!-- TARGET:claude,agy -->...<!-- /TARGET -->` blocks for `profile`.
+
+    Respects fenced code blocks and fails closed on unclosed target blocks.
+    """
+    profile_lc = profile.lower()
+    out: list[str] = []
+    fence: tuple[str, int] | None = None
+    block_targets: set[str] | None = None
+
+    for line in text.splitlines():
+        new_fence = _update_fence(line, fence)
+        if new_fence != fence:
+            fence = new_fence
+            if block_targets is None or profile_lc in block_targets:
+                out.append(line)
+            continue
+
+        if fence is not None:
+            if block_targets is None or profile_lc in block_targets:
+                out.append(line)
+            continue
+
+        working = line
+        if block_targets is not None:
+            close_match = _TARGET_CLOSE_RE.search(working)
+            if not close_match:
+                if profile_lc in block_targets:
+                    out.append(working)
+                continue
+            before_close = working[: close_match.start()]
+            after_close = working[close_match.end() :]
+            kept_prefix = before_close if profile_lc in block_targets else ""
+            block_targets = None
+            working = kept_prefix + after_close
+            if not working.strip() and not (kept_prefix or after_close):
+                continue
+
+        had_inline = False
+        if _TARGET_INLINE_RE.search(working):
+            had_inline = True
+
+            def _replace_inline(match: re.Match[str]) -> str:
+                targets = _parse_targets(match.group(1))
+                return match.group(2) if profile_lc in targets else ""
+
+            working = _TARGET_INLINE_RE.sub(_replace_inline, working)
+
+        open_match = _TARGET_OPEN_RE.search(working)
+        if open_match:
+            before_open = working[: open_match.start()]
+            after_open = working[open_match.end() :]
+            block_targets = _parse_targets(open_match.group(1))
+            kept = before_open + (after_open if profile_lc in block_targets else "")
+            if kept.strip():
+                out.append(re.sub(r"  +", " ", kept).rstrip())
+            continue
+
+        if had_inline:
+            if working.strip():
+                out.append(re.sub(r"  +", " ", working).rstrip())
+        else:
+            out.append(working)
+
+    if block_targets is not None:
+        raise SyncError("unclosed <!-- TARGET:... --> block in rules source")
+
+    trailing = "\n" if text.endswith("\n") else ""
+    return "\n".join(out) + trailing
+
+
+def _replace_end_turn(match: re.Match[str]) -> str:
+    prefix = "and " if match.group(0).lower().startswith("and ") else ""
+    return f"{prefix}wait for the worker result in the same turn"
+
+
+def sanitize_for_codex(text: str) -> str:
+    """Remove AGY/Claude async-turn directives that cause premature stops in Codex."""
+    cleaned = _AGY_BANNER_BLOCK_RE.sub("", text)
+    out: list[str] = []
+    fence: tuple[str, int] | None = None
+    for line in cleaned.splitlines():
+        new_fence = _update_fence(line, fence)
+        if new_fence != fence:
+            fence = new_fence
+            out.append(line)
+            continue
+        if fence is not None:
+            out.append(line)
+            continue
+        updated = _END_TURN_RE.sub(_replace_end_turn, line)
+        updated = _YIELD_TURN_RE.sub("wait in the same turn", updated)
+        updated = _DISPATCH_BG_RE.sub("(`dispatch-worker` foreground)", updated)
+        out.append(updated)
+    trailing = "\n" if cleaned.endswith("\n") else ""
+    return "\n".join(out) + trailing
+
+
+def extract_codex_turn_ending(local_text: str) -> tuple[str | None, str]:
+    """Hoist `# Codex turn-ending` out of AGENTS.local.md and clean stale override phrasing."""
+    lines = local_text.splitlines()
+    start_idx: int | None = None
+    end_idx = len(lines)
+    fence: tuple[str, int] | None = None
+
+    for i, line in enumerate(lines):
+        new_fence = _update_fence(line, fence)
+        if new_fence != fence:
+            fence = new_fence
+            continue
+        if fence is not None:
+            continue
+        if start_idx is None:
+            if _CODEX_TURN_HEADING_RE.match(line):
+                start_idx = i
+        elif _TOP_HEADING_RE.match(line):
+            end_idx = i
+            break
+
+    if start_idx is None:
+        return None, local_text
+
+    section_lines = lines[start_idx:end_idx]
+    cleaned_section: list[str] = []
+    for line in section_lines:
+        if _CODEX_OVERRIDE_PHRASE_RE.search(line):
+            updated = _CODEX_OVERRIDE_PHRASE_RE.sub(
+                " Follow these Codex turn-ending rules:", line
+            )
+            cleaned_section.append(updated)
+        else:
+            cleaned_section.append(line)
+
+    hoisted = "\n".join(cleaned_section).strip() + "\n"
+    remaining_lines = lines[:start_idx] + lines[end_idx:]
+    remaining = "\n".join(remaining_lines).strip()
+    if remaining:
+        remaining += "\n"
+    return hoisted, remaining
 
 
 def resolve_imports(path: Path, seen: tuple[Path, ...] = ()) -> str:
@@ -88,19 +294,65 @@ AGY_TOOL_MAPPING_BANNER = """<!-- AGY Harness Tool-Mapping Banner:
 """
 
 
-def generate(source: Path, local: Path) -> str:
+def generate(
+    source: Path,
+    local: Path,
+    *,
+    profile: str = "agy",
+    max_bytes: int | None = None,
+) -> str:
+    if profile not in PROFILES:
+        raise SyncError(f"unsupported profile: {profile} (expected one of {', '.join(PROFILES)})")
     if not source.is_file():
         raise SyncError(f"source not found: {source}")
+
+    body = filter_target_blocks(resolve_imports(source), profile)
+    if profile == "codex":
+        body = sanitize_for_codex(body)
+
+    hoisted: str | None = None
+    remaining_local: str | None = None
+    if local.is_file():
+        raw_local = local.read_text(encoding="utf-8")
+        if profile == "codex":
+            hoisted, remaining_local = extract_codex_turn_ending(raw_local)
+            if hoisted is not None:
+                hoisted = sanitize_for_codex(filter_target_blocks(hoisted, profile))
+            if remaining_local:
+                remaining_local = sanitize_for_codex(
+                    filter_target_blocks(remaining_local, profile)
+                )
+        else:
+            remaining_local = filter_target_blocks(raw_local, profile)
+
     parts = [
         f"<!-- GENERATED from {_display(source)} by sync-agent-rules — do not edit by hand. "
         f"Target-only rules (agy or codex) belong in {_display(local)}. -->\n",
-        AGY_TOOL_MAPPING_BANNER,
-        resolve_imports(source),
     ]
-    if local.is_file():
+    if profile == "agy":
+        parts.append(AGY_TOOL_MAPPING_BANNER)
+    if hoisted:
+        parts.append(hoisted)
+    parts.append(body)
+    if remaining_local and remaining_local.strip():
         parts.append(f"<!-- BEGIN {local.name} (hand-maintained, target-only) -->\n")
-        parts.append(local.read_text(encoding="utf-8").rstrip("\n") + "\n")
-    return "\n".join(parts)
+        parts.append(remaining_local.rstrip("\n") + "\n")
+
+    output = "\n".join(parts)
+    if max_bytes is not None and max_bytes < 0:
+        raise SyncError(f"max_bytes must be >= 0 (got {max_bytes})")
+    effective_max_bytes = (
+        CODEX_PROJECT_DOC_MAX_BYTES
+        if (max_bytes is None and profile == "codex")
+        else max_bytes
+    )
+    if effective_max_bytes and effective_max_bytes > 0:
+        size = len(output.encode("utf-8"))
+        if size > effective_max_bytes:
+            raise SyncError(
+                f"generated {profile} rules ({size} bytes) exceed max_bytes ({effective_max_bytes})"
+            )
+    return output
 
 
 def check(generated: str, target: Path, max_diff_lines: int) -> int:
@@ -164,7 +416,7 @@ def write(generated: str, source: Path, target: Path) -> int:
 def main() -> int:
     p = argparse.ArgumentParser(
         prog="sync-agent-rules",
-        description="Generate agy's GEMINI.md from CLAUDE.md (one source of rules).",
+        description="Generate target-isolated agent rules (agy GEMINI.md, codex AGENTS.md) from CLAUDE.md.",
     )
     mode = p.add_mutually_exclusive_group(required=True)
     mode.add_argument("--check", action="store_true",
@@ -173,17 +425,22 @@ def main() -> int:
                       help="back up the target, then write the generated file")
     p.add_argument("--source", default=DEFAULT_SOURCE, help=f"default {DEFAULT_SOURCE}")
     p.add_argument("--target", default=DEFAULT_TARGET, help=f"default {DEFAULT_TARGET}")
+    p.add_argument("--profile", choices=("auto", *PROFILES), default="auto",
+                   help="target rule profile (default auto: infer from --target path)")
     p.add_argument("--local", default=None,
-                   help=f"agy-only rules appended verbatim (default <target dir>/{LOCAL_NAME})")
+                   help="target-only rules appended verbatim (default inferred per profile)")
+    p.add_argument("--max-bytes", type=int, default=None,
+                   help="max UTF-8 byte size for generated file (default 65536 for codex, 0 disables)")
     p.add_argument("--max-diff-lines", type=int, default=40,
                    help="cap on diff lines printed by --check (default 40)")
     args = p.parse_args()
 
     source = Path(args.source).expanduser()
     target = Path(args.target).expanduser()
-    local = Path(args.local).expanduser() if args.local else target.parent / LOCAL_NAME
+    profile = infer_profile(target) if args.profile == "auto" else args.profile
+    local = Path(args.local).expanduser() if args.local else default_local_for(target, profile)
     try:
-        generated = generate(source, local)
+        generated = generate(source, local, profile=profile, max_bytes=args.max_bytes)
         if args.check:
             return check(generated, target, args.max_diff_lines)
         return write(generated, source, target)

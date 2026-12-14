@@ -235,5 +235,146 @@ class TestCli(SyncAgentRulesCase):
         self.assertEqual(self.run_tool("--check", "--write").returncode, 2)
 
 
+CODEX_SOURCE_TEXT = """# Global Rules
+
+## 8. MODEL ROUTING — fit-to-task
+
+- **No Frontier Bricklaying:** Bulk work -> delegate to a fitting worker, and **end the turn immediately**.
+- **Content BUILD/REVIEW (`dispatch-worker`, background):** read `media-and-dispatch.md` first.
+<!-- TARGET:claude,agy -->
+- **Async yield rule:** Always yield the turn after launching a background worker.
+<!-- /TARGET -->
+<!-- TARGET:codex -->
+- **Codex sync rule:** Wait for spawned agents in the same turn.
+<!-- /TARGET -->
+
+@RTK.md
+"""
+
+CODEX_LOCAL_TEXT = """<!-- Codex-only rules. -->
+
+# RTK - Rust Token Killer (Codex CLI)
+
+Always prefix shell commands with `rtk`.
+
+# Codex turn-ending (user, 2026-11-29: "Why codex auto stop very often")
+
+Codex does NOT wake you when a spawned sub-agent or background command finishes. Ending your turn while work runs = the session stalls until the user types again. So, in Codex only, these override any "end the turn immediately" / "yield the turn" / "never block on a wait" rule above:
+
+- After `spawn_agent`, keep working on independent steps, then call `wait` on the agent(s) in the SAME turn before replying.
+- A reply with no tool call ends the turn.
+
+# Repository context and handoffs
+
+- Keep more specific AGENTS instructions in force.
+"""
+
+
+class TestTargetIsolation(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.src_dir = self.tmp / ".claude"
+        self.agy_dir = self.tmp / ".gemini"
+        self.codex_dir = self.tmp / ".codex"
+        self.src_dir.mkdir()
+        self.agy_dir.mkdir()
+        self.codex_dir.mkdir()
+        self.source = self.src_dir / "CLAUDE.md"
+        self.agy_target = self.agy_dir / "GEMINI.md"
+        self.codex_target = self.codex_dir / "AGENTS.md"
+        self.codex_local = self.codex_dir / "AGENTS.local.md"
+        self.source.write_text(CODEX_SOURCE_TEXT)
+        (self.src_dir / "RTK.md").write_text(RTK_TEXT)
+        self.codex_local.write_text(CODEX_LOCAL_TEXT)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def run_for(self, target: Path, *args: str):
+        return subprocess.run(
+            [sys.executable, str(SCRIPT), *args,
+             "--source", str(self.source), "--target", str(target)],
+            capture_output=True, text=True, timeout=30,
+            env={"HOME": str(self.tmp), "PATH": "/usr/bin:/bin"},
+        )
+
+    def test_codex_target_excludes_agy_banner_and_async_turn_leaks(self):
+        proc = self.run_for(self.codex_target, "--write")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        text = self.codex_target.read_text()
+        self.assertNotIn("AGY Harness Tool-Mapping Banner", text)
+        self.assertNotIn("invoke_subagent + define_subagent", text)
+        self.assertNotIn("end the turn immediately", text.lower())
+        self.assertNotIn("dispatch-worker, background", text.lower())
+        self.assertNotIn("`dispatch-worker`, background", text.lower())
+        self.assertNotIn("yield the turn", text.lower())
+        self.assertNotIn("Async yield rule", text)
+        self.assertIn("Codex sync rule", text)
+        self.assertIn("AGENTS.local.md", text.splitlines()[0])
+
+    def test_codex_turn_ending_is_hoisted_within_first_60_lines_and_not_duplicated(self):
+        proc = self.run_for(self.codex_target, "--write")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        lines = self.codex_target.read_text().splitlines()
+        heading_lines = [i for i, ln in enumerate(lines, start=1) if ln.startswith("# Codex turn-ending")]
+        self.assertEqual(len(heading_lines), 1, f"expected single hoisted heading, got {heading_lines}")
+        self.assertLessEqual(heading_lines[0], 60)
+        self.assertIn("# Repository context and handoffs", "\n".join(lines))
+        self.assertIn("Always prefix shell commands with `rtk`.", "\n".join(lines))
+
+    def test_agy_target_keeps_banner_and_agy_blocks_but_excludes_codex_blocks(self):
+        proc = self.run_for(self.agy_target, "--write")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        text = self.agy_target.read_text()
+        self.assertIn("AGY Harness Tool-Mapping Banner", text)
+        self.assertIn("end the turn immediately", text)
+        self.assertIn("Async yield rule", text)
+        self.assertNotIn("Codex sync rule", text)
+
+    def test_check_exits_zero_for_both_agy_and_codex_targets(self):
+        self.assertEqual(self.run_for(self.agy_target, "--write").returncode, 0)
+        self.assertEqual(self.run_for(self.codex_target, "--write").returncode, 0)
+        self.assertEqual(self.run_for(self.agy_target, "--check").returncode, 0)
+        self.assertEqual(self.run_for(self.codex_target, "--check").returncode, 0)
+
+    def test_explicit_profile_override_on_custom_target_path(self):
+        custom = self.tmp / "custom-rules.md"
+        proc = self.run_for(custom, "--write", "--profile", "codex", "--local", str(self.codex_local))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        text = custom.read_text()
+        self.assertNotIn("AGY Harness Tool-Mapping Banner", text)
+        self.assertNotIn("end the turn immediately", text.lower())
+        self.assertEqual(self.run_for(custom, "--check", "--profile", "codex", "--local", str(self.codex_local)).returncode, 0)
+
+    def test_codex_size_guard_rejects_output_over_project_doc_max_bytes(self):
+        self.source.write_text("# Global Rules\n\n" + ("x" * 70000) + "\n")
+        proc = self.run_for(self.codex_target, "--write")
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("65536", proc.stderr)
+        self.assertFalse(self.codex_target.exists())
+
+    def test_claude_profile_excludes_agy_banner_and_codex_only_blocks(self):
+        claude_out = self.tmp / "out" / "CLAUDE.md"
+        proc = self.run_for(claude_out, "--write", "--profile", "claude")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        text = claude_out.read_text()
+        self.assertNotIn("AGY Harness Tool-Mapping Banner", text)
+        self.assertIn("Async yield rule", text)
+        self.assertNotIn("Codex sync rule", text)
+
+    def test_unclosed_target_block_fails_closed(self):
+        self.source.write_text("# Global Rules\n\n<!-- TARGET:claude,agy -->\nnever closed\n")
+        proc = self.run_for(self.codex_target, "--write")
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("unclosed", proc.stderr.lower())
+        self.assertFalse(self.codex_target.exists())
+
+    def test_negative_max_bytes_rejected(self):
+        proc = self.run_for(self.codex_target, "--write", "--max-bytes", "-1")
+        self.assertEqual(proc.returncode, 2)
+        self.assertFalse(self.codex_target.exists())
+
+
 if __name__ == "__main__":
     unittest.main()
