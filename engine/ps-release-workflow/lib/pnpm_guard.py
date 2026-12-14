@@ -50,6 +50,8 @@ def check_pnpm_policy(tree: Path, *, base_ref: str | None = None) -> list[str]:
         capture_output=True, text=True, timeout=5, check=False,
     )
     if top.returncode != 0 or not top.stdout.strip():
+        if (resolved / ".git").exists():
+            return [f"pnpm_guard_git_error:rev_parse_toplevel:exit={top.returncode}"]
         return []
     root = Path(top.stdout.strip())
     if (root / ".pnpm-exempt").exists():
@@ -68,7 +70,9 @@ def check_pnpm_policy(tree: Path, *, base_ref: str | None = None) -> list[str]:
         ["git", "-C", str(root), "ls-files", "--others", "--exclude-standard"],
         capture_output=True, text=True, timeout=5, check=False,
     )
-    if untracked.returncode == 0:
+    if untracked.returncode != 0:
+        add(f"pnpm_guard_git_error:ls_files:exit={untracked.returncode}")
+    else:
         for rel in (ln.strip() for ln in untracked.stdout.splitlines() if ln.strip()):
             if "/node_modules/" in f"/{rel}/":
                 continue
@@ -116,10 +120,11 @@ def check_pnpm_policy(tree: Path, *, base_ref: str | None = None) -> list[str]:
 
     for spec in diff_specs:
         ns = subprocess.run(
-            ["git", "-C", str(root), "diff", "--name-status", "--diff-filter=AM", *spec],
+            ["git", "-C", str(root), "-c", "diff.noprefix=false", "diff", "--no-ext-diff", "--name-status", "--diff-filter=AM", *spec],
             capture_output=True, text=True, timeout=5, check=False,
         )
         if ns.returncode != 0:
+            add(f"pnpm_guard_git_error:diff_name_status:exit={ns.returncode}")
             continue
         watched: list[str] = []
         for ln in ns.stdout.splitlines():
@@ -135,10 +140,12 @@ def check_pnpm_policy(tree: Path, *, base_ref: str | None = None) -> list[str]:
                 watched.append(rel)
         if watched:
             df = subprocess.run(
-                ["git", "-C", str(root), "diff", "-U0", "--no-color", *spec, "--", *watched],
+                ["git", "-C", str(root), "-c", "diff.noprefix=false", "diff", "--no-ext-diff", "-U0", "--no-color", *spec, "--", *watched],
                 capture_output=True, text=True, timeout=5, check=False,
             )
-            if df.returncode == 0:
+            if df.returncode != 0:
+                add(f"pnpm_guard_git_error:diff_patch:exit={df.returncode}")
+            else:
                 cur_file = ""
                 added: list[str] = []
                 for dln in df.stdout.splitlines():

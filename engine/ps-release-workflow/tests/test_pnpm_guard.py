@@ -58,3 +58,31 @@ def test_exempt_marker_allows_exception(tmp_path: Path) -> None:
     (repo / ".pnpm-exempt").write_text("approved\n", encoding="utf-8")
     (repo / "yarn.lock").write_text("# yarn\n", encoding="utf-8")
     assert check_pnpm_policy(repo) == []
+
+
+def test_blocks_when_diff_noprefix_enabled(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    _git(repo, "config", "diff.noprefix", "true")
+    _git(repo, "checkout", "-b", "feat/F-003")
+    (repo / "scripts").mkdir()
+    (repo / "scripts" / "precheck.sh").write_text("#!/bin/bash\nnpm ci\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "add leak with noprefix")
+    v = "\n".join(check_pnpm_policy(repo))
+    assert "scripts/precheck.sh" in v
+
+
+def test_git_diff_error_fails_closed(tmp_path: Path, monkeypatch) -> None:
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    real_run = subprocess.run
+
+    def fake_run(cmd, *args, **kwargs):
+        if isinstance(cmd, list) and "diff" in cmd:
+            return subprocess.CompletedProcess(cmd, 128, stdout="", stderr="fatal: bad object")
+        return real_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    v = check_pnpm_policy(repo)
+    assert any(item.startswith("pnpm_guard_git_error:") for item in v)
