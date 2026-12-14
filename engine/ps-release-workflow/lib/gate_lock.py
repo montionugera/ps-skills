@@ -46,10 +46,10 @@ class GateNestingError(TimeoutError):
 
 def _lock_dir() -> Path:
     if LOCK_DIR != _DEFAULT_LOCK_DIR:
-        return Path(LOCK_DIR)
+        return Path(LOCK_DIR).expanduser().resolve()
     env_dir = os.environ.get("PSRW_GATE_LOCK_DIR")
     if env_dir:
-        return Path(env_dir)
+        return Path(env_dir).expanduser().resolve()
     return Path.home() / ".cache/psrw/gate-locks"
 
 
@@ -196,7 +196,7 @@ def _bounded(value, low: float, high: float):
         return None
     try:
         value = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     return min(high, max(low, value)) if math.isfinite(value) else None
 
@@ -369,19 +369,35 @@ def gate_slot(label, poll=5.0, timeout=None, weight="heavy", meta=None, on_timeo
             except BaseException:
                 os.close(fd)
                 raise
+            advertised = False
+            prev_lock_dir_env = None
+            pinned_lock_dir_env = False
             try:
                 record = {**(meta or {}), "pid": os.getpid(), "label": label, "weight": weight,
                           "acquired_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+                payload = (json.dumps(record) + "\n").encode()
                 os.ftruncate(fd, 0)
-                os.write(fd, (json.dumps(record) + "\n").encode())
+                written = os.write(fd, payload)
+                if written != len(payload):
+                    raise OSError(f"short write to gate lock {name} ({written}/{len(payload)} bytes)")
+                prev_lock_dir_env = os.environ.get("PSRW_GATE_LOCK_DIR")
+                if prev_lock_dir_env and not Path(prev_lock_dir_env).expanduser().is_absolute():
+                    os.environ["PSRW_GATE_LOCK_DIR"] = str(lock_dir)
+                    pinned_lock_dir_env = True
                 _advertise(name, True)
+                advertised = True
                 if next_note != start:
                     print(f"[gate-lock] {label}: got {name} after {_fmt_secs(time.monotonic() - start)}",
                           file=sys.stderr)
                 yield i
             finally:
                 try:
-                    _advertise(name, False)
+                    if advertised:
+                        _advertise(name, False)
+                    if pinned_lock_dir_env and prev_lock_dir_env is not None:
+                        with _held_guard:
+                            if not _held_here:
+                                os.environ["PSRW_GATE_LOCK_DIR"] = prev_lock_dir_env
                 finally:
                     try:
                         os.ftruncate(fd, 0)

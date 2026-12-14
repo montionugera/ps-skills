@@ -776,3 +776,51 @@ def test_marker_and_record_are_cleared_when_the_body_raises(tmp_path, monkeypatc
             raise RuntimeError("gate blew up")
     assert os.environ.get("PSRW_GATE_HELD") is None
     assert (tmp_path / "slot0.lock").read_text() == ""
+
+
+def test_relative_lock_dir_env_is_exported_as_absolute_for_children_that_chdir(tmp_path, monkeypatch):
+    parent_cwd = tmp_path / "parent"
+    child_cwd = tmp_path / "child"
+    parent_cwd.mkdir()
+    child_cwd.mkdir()
+    monkeypatch.chdir(parent_cwd)
+    monkeypatch.setenv("PSRW_GATE_LOCK_DIR", "rel-locks")
+    monkeypatch.setattr(gate_lock, "LOCK_DIR", gate_lock._DEFAULT_LOCK_DIR)
+    engine_root = str(Path(__file__).resolve().parents[1])
+    probe = (
+        f"import sys; sys.path.insert(0, {engine_root!r}); "
+        "from lib import gate_lock; "
+        "from lib.state import file_lock; "
+        "refused = gate_lock.refuse_inside_slot('ship'); "
+        "backstop = False\n"
+        "try:\n"
+        f"    with file_lock({str(tmp_path / 'target.lock')!r}): pass\n"
+        "except gate_lock.GateNestingError:\n"
+        "    backstop = True\n"
+        "print(refused, backstop)\n"
+    )
+    with gate_lock.gate_slot("rel-parent"):
+        assert Path(os.environ["PSRW_GATE_LOCK_DIR"]).is_absolute()
+        res = subprocess.run([sys.executable, "-c", probe], cwd=child_cwd, capture_output=True, text=True, timeout=15)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout.strip() == "True True", res.stdout + res.stderr
+    assert os.environ.get("PSRW_GATE_LOCK_DIR") == "rel-locks"
+    assert os.environ.get("PSRW_GATE_HELD") is None
+
+
+def test_short_write_aborts_before_advertise_and_releases_lock(tmp_path, monkeypatch):
+    monkeypatch.setattr(gate_lock, "LOCK_DIR", tmp_path)
+    real_write = os.write
+    monkeypatch.setattr(gate_lock.os, "write", lambda fd, data: real_write(fd, data[:1]))
+    entered = False
+    with pytest.raises(OSError, match="short write"):
+        with gate_lock.gate_slot("short-write"):
+            entered = True
+    assert not entered
+    assert os.environ.get("PSRW_GATE_HELD") is None
+    assert (tmp_path / "slot0.lock").read_text() == ""
+    assert not gate_lock._flock_held(tmp_path / "slot0.lock")
+
+
+def test_bounded_handles_huge_int_without_overflow():
+    assert gate_lock._bounded(10 ** 400, 0.01, 60.0) is None
