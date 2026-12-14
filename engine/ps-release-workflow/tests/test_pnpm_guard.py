@@ -86,3 +86,31 @@ def test_git_diff_error_fails_closed(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(subprocess, "run", fake_run)
     v = check_pnpm_policy(repo)
     assert any(item.startswith("pnpm_guard_git_error:") for item in v)
+
+
+def test_blocks_when_diff_dst_prefix_custom_and_inline_comment(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    _git(repo, "config", "diff.dstPrefix", "z/")
+    _git(repo, "checkout", "-b", "feat/F-004")
+    (repo / ".github" / "workflows").mkdir(parents=True)
+    (repo / ".github" / "workflows" / "ci.yml").write_text("steps:\n  - run: npm ci # npm-package-name\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "leak with dstPrefix and inline comment")
+    v = "\n".join(check_pnpm_policy(repo))
+    assert ".github/workflows/ci.yml" in v
+
+
+def test_merge_base_exit_128_fails_closed(tmp_path: Path, monkeypatch) -> None:
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    real_run = subprocess.run
+
+    def fake_run(cmd, *args, **kwargs):
+        if isinstance(cmd, list) and "merge-base" in cmd:
+            return subprocess.CompletedProcess(cmd, 128, stdout="", stderr="fatal: bad object")
+        return real_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    v = check_pnpm_policy(repo)
+    assert any("merge_base:exit=128" in item for item in v)

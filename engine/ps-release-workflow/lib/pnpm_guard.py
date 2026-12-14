@@ -32,7 +32,7 @@ def _scan_added_lines(rel_path: str, lines: list[str]) -> list[str]:
     hits: list[str] = []
     for raw in lines:
         s = raw.strip()
-        if not s or s.startswith("#") or "npm-package-name" in s:
+        if not s or s.startswith("#"):
             continue
         if FORBIDDEN_CMD_RE.search(s):
             hits.append(f"forbidden_pkg_cmd:{rel_path}:{s[:80]}")
@@ -113,7 +113,11 @@ def check_pnpm_policy(tree: Path, *, base_ref: str | None = None) -> list[str]:
                 ["git", "-C", str(root), "rev-parse", "HEAD"],
                 capture_output=True, text=True, timeout=5, check=False,
             )
-            if mb.returncode == 0 and head_sha.returncode == 0 and mb.stdout.strip() != head_sha.stdout.strip():
+            if mb.returncode != 0:
+                add(f"pnpm_guard_git_error:merge_base:exit={mb.returncode}")
+            elif head_sha.returncode != 0:
+                add(f"pnpm_guard_git_error:rev_parse_head:exit={head_sha.returncode}")
+            elif mb.stdout.strip() != head_sha.stdout.strip():
                 diff_specs.append([f"{mb.stdout.strip()}..HEAD"])
     else:
         diff_specs.append(["--cached"])
@@ -140,7 +144,7 @@ def check_pnpm_policy(tree: Path, *, base_ref: str | None = None) -> list[str]:
                 watched.append(rel)
         if watched:
             df = subprocess.run(
-                ["git", "-C", str(root), "-c", "diff.noprefix=false", "diff", "--no-ext-diff", "-U0", "--no-color", *spec, "--", *watched],
+                ["git", "-C", str(root), "-c", "diff.noprefix=false", "diff", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", "-U0", "--no-color", *spec, "--", *watched],
                 capture_output=True, text=True, timeout=5, check=False,
             )
             if df.returncode != 0:
