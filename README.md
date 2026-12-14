@@ -178,15 +178,29 @@ ps-plugin-bridge --list   # inspect bridged plugins, skill counts, and context b
 ps-skills-doctor --fix    # audit runtime health, repair broken symlinks, and link agy binaries
 ```
 
-### One source of rules for agy (`sync-agent-rules`)
+### One source of rules for agy & Codex (`sync-agent-rules`)
 
-`~/.gemini/GEMINI.md` is a build output of `~/.claude/CLAUDE.md`, never a hand copy (a hand copy went
-stale and agy never saw the Target Fidelity Tiers). `@file` import lines such as `@RTK.md` are resolved
-inline; agy-only rules live in `~/.gemini/GEMINI.local.md`, which is appended verbatim.
+`~/.gemini/GEMINI.md` and `~/.codex/AGENTS.md` are build outputs of `~/.claude/CLAUDE.md`, never hand copies. `@file` import lines such as `@RTK.md` are resolved inline; target-only rules live in `<target-dir>/GEMINI.local.md` (AGY) or `<target-dir>/AGENTS.local.md` (Codex).
+
+- **Target isolation (`--profile {auto,agy,codex,claude}`):** inferred automatically from `--target` (`AGENTS.md`/`.codex` -> `codex`, `GEMINI.md` -> `agy`). `AGY_TOOL_MAPPING_BANNER` is emitted for `agy` only. `<!-- TARGET:claude,agy -->...<!-- /TARGET -->` blocks and Codex-incompatible async-turn directives (`end the turn immediately`, `dispatch-worker, background`) are stripped for `codex`.
+- **Codex turn-ending & size guard:** `# Codex turn-ending` from `AGENTS.local.md` is hoisted to the top of generated `AGENTS.md` (no duplicate in tail), and Codex output is checked against `project_doc_max_bytes = 65536` (`--max-bytes`).
 
 ```bash
-bin/sync-agent-rules --check   # exit 1 + bounded diff when GEMINI.md is out of date (read-only)
-bin/sync-agent-rules --write   # back up to GEMINI.md.bak-<timestamp>, then regenerate
+bin/sync-agent-rules --check                                   # check ~/.gemini/GEMINI.md (default agy profile)
+bin/sync-agent-rules --write                                   # back up and regenerate GEMINI.md
+bin/sync-agent-rules --check --target ~/.codex/AGENTS.md       # check Codex AGENTS.md (codex profile auto-inferred)
+bin/sync-agent-rules --write --target ~/.codex/AGENTS.md       # back up and regenerate Codex AGENTS.md
+```
+
+### Codex Stop Turn Gate & Turn Health Rollup (`turn-gate-rollup`)
+
+- **`scripts/turn_gate/codex_stop_turn_gate.py`**: Codex `Stop` hook (strictly `log_only` by default via `CODEX_TURN_GATE_MODE=log_only`; fails open on adapter errors; never emits `continue: false`; preserves AIOS `codex_local_stop.py` and `config.toml` trust slots when appended at the end of `hooks.Stop`). Inspects only open, non-archived child threads belonging to the active session in `~/.codex/state_5.sqlite` and logs zero raw message text to `~/.local/state/turn-gate-events.jsonl` (`TURN_GATE_EVENTS_PATH`).
+- **`scripts/turn_gate/claude_stop_announce_gate.py`**: Claude `Stop` announce gate sharing `scripts/turn_gate/core.py` (fixes `"optional"` false positives) and emitting the same zero-raw-text JSONL schema.
+- **`bin/turn-gate-rollup`**: Deterministic JSON/summary aggregator for OpenBot Dashboard Page (`openbot.dashboard_page`), deduplicating on `(provider, session_id, turn_id, hook_pass)` and displaying `N/A` whenever a turn-level or compaction source is unproven.
+
+```bash
+bin/turn-gate-rollup --format json      # OpenBot Dashboard Page Turn Health JSON contract
+bin/turn-gate-rollup --format summary   # human-readable Turn Health table + pre-enforce gate status
 ```
 
 ### Why Antigravity (agy) Can Struggle to Detect Skills
