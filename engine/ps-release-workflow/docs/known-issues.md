@@ -64,3 +64,8 @@ One line per issue. Filed here rather than chased, so they are not lost.
 ## Rollback drops foreign release commits (filed 2026-11-15, seen on atlas-world-svc release/1.34)
 
 - **`sync-main`'s Gate 1 rollback (`sync_main.py:79`, `reset --hard pre_sha`) wipes any commit another session put on `release/<v>` while its Gate 1 ran** (a hand `git commit` of a spec in `_release` at 02:13 was dropped by the 02:27 rollback; recovered from the reflog). A queued `psrw refine` then promoted the idea with the rolled-back skeleton `spec.md`, so its filled-spec check passed on pre-lock state. Fix idea: roll back with `git revert -m 1 <merge>` or refuse when `HEAD != merge sha`, and re-validate the spec after taking the lock. Same shape as the `ship` rollback note above.
+
+## Gate lock follow-ups (R1, filed 2026-12-14)
+
+- **F11 — `PSRW_GATE_HELD` propagation is process-wide, not per-thread.** `gate_slot` records the slot chain in `os.environ["PSRW_GATE_HELD"]`, so a child spawned by a thread holding no slot still inherits and shares the single slot held by another thread in the same process. All engine callers (`ship`, `sync-main`, `promote`, `psrw-gate-exec`) are single-threaded while holding a slot; if multi-threaded slot-holding callers are introduced, pass the marker out for explicit per-child `env` propagation instead of mutating `os.environ`.
+- **F12 — Same-process second-slot request still waits.** The never-wait nesting rule covers processes spawned inside a live slot, not a thread that already holds a slot and calls `gate_slot` again in the same process (unchanged from `e97d5d0`; no engine code nests slots within one process).

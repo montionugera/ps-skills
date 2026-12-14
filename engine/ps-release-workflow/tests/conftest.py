@@ -43,7 +43,8 @@ def _isolate_gate_locks(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(gate_lock, "_auto_slots", lambda: (2, "test default"))
     monkeypatch.setattr(gate_lock, "_memory_pressured", lambda *_args: (False, "test default"))
     monkeypatch.setenv("PSRW_GATE_SLOTS", "2")
-    monkeypatch.delenv("PSRW_GATE_TIMES", raising=False)
+    for var in ("PSRW_GATE_LIGHT_SLOTS", "PSRW_GATE_LOCK_TIMEOUT", "PSRW_GATE_HELD", "PSRW_GATE_TIMES"):
+        monkeypatch.delenv(var, raising=False)
 
 
 @pytest.fixture

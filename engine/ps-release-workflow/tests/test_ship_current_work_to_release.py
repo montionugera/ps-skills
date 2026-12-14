@@ -19,7 +19,7 @@ import scripts.ship_current_work_to_release as ship_mod
 from scripts.ship_current_work_to_release import (
     ship_current_work, teardown_worktree, DirtyTreeError, GateFailedError, NotInFeatureWorktreeError,
 )
-from tests._helpers import gc_lock_held
+from tests._helpers import full_heavy_pool, gc_lock_held
 
 
 def _scaffold_precheck(repo: Path, body: str = "#!/bin/sh\nexit 0\n") -> None:
@@ -1224,3 +1224,124 @@ def test_teardown_survives_an_unwritable_audit_log(
     assert teardown_worktree(tmp_repo_with_release, wt, feat["id"]) == (True, "removed")
     assert not wt.exists()
     assert "audit log" in capsys.readouterr().err
+
+
+# ── Gate pools: slot timeout, light pool, re-entrancy marker ──────────────────
+
+
+def _head(tree: Path) -> str:
+    return subprocess.run(["git", "rev-parse", "HEAD"], cwd=tree, capture_output=True, text=True, check=True).stdout.strip()
+
+
+def test_ship_main_reports_a_gate_slot_timeout_without_a_traceback(
+        tmp_repo_with_release: Path, fixed_owner: str, monkeypatch, capsys):
+    import sys as _sys
+    from lib.gate_times import last_runs
+    feat, claim = _make_repo_with_open_release_and_claim(tmp_repo_with_release, fixed_owner)
+    wt = Path(claim["worktree"])
+    _commit_feature_file(wt)
+    rel_wt = tmp_repo_with_release / ".claude" / "worktrees" / "_release"
+    before = _head(rel_wt)
+    monkeypatch.chdir(wt)
+    monkeypatch.setattr(_sys, "argv", ["ship_current_work_to_release.py"])
+    with full_heavy_pool(monkeypatch):
+        assert ship_mod.main() == 1
+    err = capsys.readouterr().err
+    assert err.count("ERROR: TimeoutError: no heavy gate slot free") == 1
+    assert "Traceback" not in err
+    assert "held by: slot0: 99999 gate2 some-other-repo" in err
+    assert f"gate1 {tmp_repo_with_release.name} {feat['id']}" in err
+    assert _head(rel_wt) == before
+    rows = last_runs(10)
+    assert [(r["gate"], r["feature"], r["result"], r["weight"], r["duration_s"]) for r in rows] == [
+        ("gate1", feat["id"], "slot_timeout", "heavy", 0.0)]
+    assert 0.2 <= rows[0]["wait_s"] < 5
+
+
+def test_slot_timeout_after_the_merge_puts_the_release_back(
+        tmp_repo_with_release: Path, fixed_owner: str, monkeypatch, capsys):
+    import contextlib
+    import sys as _sys
+    from lib.gate_times import last_runs
+    monkeypatch.setenv("PSRW_ALWAYS_DOUBLE_GATE", "1")
+    feat, claim = _make_repo_with_open_release_and_claim(tmp_repo_with_release, fixed_owner)
+    wt = Path(claim["worktree"])
+    _commit_feature_file(wt)
+    rel_wt = tmp_repo_with_release / ".claude" / "worktrees" / "_release"
+    before = _head(rel_wt)
+    real, labels = ship_mod.gate_slot, []
+
+    @contextlib.contextmanager
+    def pool_fills_up_after_the_first_gate(label, **kw):
+        labels.append(label)
+        with contextlib.ExitStack() as stack:
+            if len(labels) == 2:
+                assert _head(rel_wt) != before, "the second wait starts after the merge"
+                stack.enter_context(full_heavy_pool(monkeypatch))
+            yield stack.enter_context(real(label, **kw))
+
+    monkeypatch.setattr(ship_mod, "gate_slot", pool_fills_up_after_the_first_gate)
+    monkeypatch.chdir(wt)
+    monkeypatch.setattr(_sys, "argv", ["ship_current_work_to_release.py"])
+    assert ship_mod.main() == 1
+    err = capsys.readouterr().err
+    assert len(labels) == 2
+    assert err.count("ERROR: TimeoutError: no heavy gate slot free") == 1
+    assert "Traceback" not in err
+    assert _head(rel_wt) == before
+    assert [(r["gate"], r["result"], r["weight"]) for r in last_runs(10)] == [
+        ("gate1", "pass", "heavy"), ("gate1", "slot_timeout", "heavy")]
+
+
+def test_light_repo_ships_while_the_heavy_pool_is_full(
+        tmp_repo_with_release: Path, fixed_owner: str, tmp_path: Path, monkeypatch):
+    import re
+    from lib.gate_times import last_runs
+    monkeypatch.setenv("PSRW_ALWAYS_DOUBLE_GATE", "1")
+    rj = tmp_repo_with_release / ".release.json"
+    rj.write_text(json.dumps({**json.loads(rj.read_text()), "gate_weight": "light"}, indent=2) + "\n")
+    subprocess.run(["git", "commit", "-am", "chore: gate_weight light"], cwd=tmp_repo_with_release,
+                   check=True, capture_output=True)
+    held_log = tmp_path / "held.txt"
+    _scaffold_precheck(tmp_repo_with_release,
+                       f'#!/bin/sh\necho "${{PSRW_GATE_HELD:-unset}}" >> "{held_log}"\nexit 0\n')
+    feat, claim = _make_repo_with_open_release_and_claim(tmp_repo_with_release, fixed_owner, with_precheck=False)
+    wt = Path(claim["worktree"])
+    _commit_feature_file(wt)
+    with full_heavy_pool(monkeypatch):
+        ship_current_work(wt)
+    runs = last_runs(10)
+    assert [(r["gate"], r["result"], r["weight"]) for r in runs] == [("gate1", "pass", "light")] * 2
+    assert all(r["wait_s"] < 5 for r in runs)
+    held = held_log.read_text().split()
+    assert len(held) == 2 and all(re.fullmatch(r"light\d\.lock:\d+", h) for h in held), held
+    assert os.environ.get("PSRW_GATE_HELD") is None
+
+
+def test_heavy_is_the_default_and_rows_carry_weight_and_wait(tmp_repo_with_release: Path, fixed_owner: str):
+    from lib import gate_lock
+    from lib.gate_times import last_runs
+    feat, claim = _make_repo_with_open_release_and_claim(tmp_repo_with_release, fixed_owner)
+    wt = Path(claim["worktree"])
+    _commit_feature_file(wt)
+    ship_current_work(wt)
+    runs = last_runs(10)
+    assert runs and all(r["weight"] == "heavy" and isinstance(r["wait_s"], float) for r in runs)
+    assert not list(gate_lock._lock_dir().glob("light*.lock"))
+
+
+def test_gate1_weight_comes_from_the_release_worktree_and_a_slow_light_gate_warns(tmp_path: Path, monkeypatch, capsys):
+    from lib.gate_times import last_runs
+    feature, release = tmp_path / "feat", tmp_path / "rel"
+    for tree, weight in ((feature, "light"), (release, "heavy")):
+        (tree / "scripts").mkdir(parents=True)
+        (tree / ".release.json").write_text(json.dumps({"gate_weight": weight}))
+    precheck = feature / "scripts" / "precheck.sh"
+    precheck.write_text("#!/bin/sh\nexit 0\n")
+    precheck.chmod(0o755)
+    monkeypatch.setattr(ship_mod, "LIGHT_WARN_SECS", 0.0)
+    assert ship_mod._run_precheck(feature, weight_tree=release) == 0
+    assert "light Gate 1 ran" not in capsys.readouterr().err
+    assert ship_mod._run_precheck(feature) == 0
+    assert "light Gate 1 ran" in capsys.readouterr().err
+    assert [r["weight"] for r in last_runs(2)] == ["heavy", "light"]

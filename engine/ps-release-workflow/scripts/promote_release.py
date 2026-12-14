@@ -25,7 +25,7 @@ from lib.epic import (
 from lib.epic_gate import run_and_record
 from lib import gate_times
 from lib.sccache_env import apply_sccache_env
-from lib.gate_lock import gate_slot
+from lib.gate_lock import gate_slot, refuse_inside_slot
 from lib.git_ops import (
     GitError, _run as git_run, commit_paths,
     delete_branch_local, delete_branch_remote, push, remove_worktree,
@@ -632,10 +632,16 @@ def _promote_release(
         gate2_root = rel_wt if rel_wt.exists() else repo
         integ = resolve_hook(gate2_root, "integration")
         if integ.exists():
-            with gate_slot(f"gate2 {gate2_root.name}"):
+            repo_name = gate_times._repo_name(gate2_root)
+            asked = time.monotonic()
+            with gate_slot(f"gate2 {repo_name} release/{version}",
+                           meta={"repo": repo_name, "feature": f"release/{version}", "gate": "gate2", "cmd": integ.name},
+                           on_timeout=lambda waited: gate_times.record_slot_timeout(
+                               "gate2", gate2_root, feature=f"release/{version}", weight="heavy", wait_s=waited)):
+                wait_s = round(time.monotonic() - asked, 1)
                 rc = gate_times.timed(
                     "gate2", gate2_root, lambda: subprocess.run([str(integ)], cwd=gate2_root, env=apply_sccache_env()).returncode,
-                    feature=f"release/{version}")
+                    feature=f"release/{version}", extra={"weight": "heavy", "wait_s": wait_s})
             if rc != 0:
                 raise Gate2FailedError(f"Gate 2 ({integ}) failed for release/{version}")
             gate2_ran = True
@@ -1251,6 +1257,8 @@ def _build_parser():
 
 def main() -> int:
     args = _build_parser().parse_args()
+    if refuse_inside_slot("promote"):
+        return 1
     repo = find_repo_root(Path.cwd())
     try:
         if args.cleanup_only:
@@ -1264,7 +1272,7 @@ def main() -> int:
                                      babysit=args.babysit,
                                      allow_backlog_only=args.allow_backlog_only)
     except (NoReleaseInProgressError, Gate2FailedError, MainSyncConflictError,
-            CatalogEntryNotFoundError, RuntimeError) as e:
+            CatalogEntryNotFoundError, RuntimeError, TimeoutError) as e:
         print(f"ERROR: {type(e).__name__}: {e}", file=sys.stderr)
         return 1
     print(json.dumps(result))

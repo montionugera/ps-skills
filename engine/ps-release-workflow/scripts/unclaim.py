@@ -28,6 +28,7 @@ from lib.git_ops import GitError, _run as git_run, commit_paths, is_dirty, remov
 from lib.owner import current_session_id
 from lib.repo import find_repo_root, is_ps_release_workflow_repo
 from lib.slug import slugify
+from lib.gate_lock import refuse_inside_slot
 from lib.state import file_lock, mutate_state, read_state
 
 
@@ -181,6 +182,8 @@ def main() -> int:
         help="discard uncommitted changes in the worktree instead of refusing",
     )
     args = p.parse_args()
+    if refuse_inside_slot("unclaim"):
+        return 1
 
     repo = find_repo_root(Path.cwd())
     try:

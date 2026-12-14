@@ -32,6 +32,7 @@ from lib.catalog import (
 from lib.git_ops import commit_paths
 from lib.repo import find_repo_root, is_ps_release_workflow_repo
 from lib.slug import slugify
+from lib.gate_lock import refuse_inside_slot
 from lib.state import file_lock, mutate_state
 from scripts import new_idea as _new_idea
 from scripts.new_idea import LEGACY_SPEC_TEMPLATE as LEGACY_IDEA_SPEC_TEMPLATE
@@ -408,6 +409,8 @@ def main() -> int:
              "acceptance-criteria checklist (prints a warning)",
     )
     args = p.parse_args()
+    if refuse_inside_slot("refine"):
+        return 1
     idea_id = args.idea_id
     repo = find_repo_root(Path.cwd())
     try:

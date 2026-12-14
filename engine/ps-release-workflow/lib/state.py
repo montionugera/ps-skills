@@ -10,6 +10,8 @@ import tempfile
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from lib.gate_lock import forbid_repo_lock_inside_slot
+
 
 class StateError(Exception):
     """User-raised error from inside a mutate_state callback; preserves the original file."""
@@ -36,7 +38,11 @@ def file_lock(target: Path):
     The lockfile lives in the same temp dir as mutate_state's locks (never beside
     `target`), so it serializes a multi-step critical section (e.g. a git merge in
     the shared _release worktree) without leaving artifacts in the repo tree.
+
+    Never taken inside another process's gate slot: this wait has no timeout, and the
+    lock's holder may be waiting for that slot.
     """
+    forbid_repo_lock_inside_slot()
     lockpath = _lock_path(target)
     with open(lockpath, "a+") as fh:
         fcntl.flock(fh.fileno(), fcntl.LOCK_EX)

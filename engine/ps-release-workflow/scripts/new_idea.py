@@ -23,6 +23,7 @@ from lib.catalog import add_idea_entry
 from lib.git_ops import commit_paths
 from lib.repo import find_repo_root, is_ps_release_workflow_repo
 from lib.slug import slugify
+from lib.gate_lock import refuse_inside_slot
 from lib.state import file_lock
 
 
@@ -122,6 +123,8 @@ def main() -> int:
     )
     p.add_argument("title", help="short idea title, e.g. 'Add fee cap to MT5'")
     args = p.parse_args()
+    if refuse_inside_slot("idea"):
+        return 1
     title = args.title
     repo = find_repo_root(Path.cwd())
     try:

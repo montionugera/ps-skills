@@ -125,7 +125,7 @@ def main(argv: list[str]) -> int:
         return 2
 
     try:
-        with gate_slot(label):
+        with gate_slot(label, meta={"gate": "exec", "cmd": Path(cmd[0]).name}):
             try:
                 return _run_child(cmd, _child_env())
             except FileNotFoundError:

@@ -99,14 +99,34 @@ gh api repos/<owner>/<repo>/branches/main/protection -X DELETE
 
 ## Gate concurrency
 
-Heavy gates (Gate 1 `precheck.sh` in `psrw ship`, Gate 2 `integration.sh` in `psrw promote`) take a
-machine-wide slot (`lib/gate_lock.py`) so concurrent sessions do not starve each other of CPU and memory.
-A gate that cannot get a slot prints `[gate-lock] ... waiting` and retries every 5 s for up to an hour.
+Gates (Gate 1 `precheck.sh` in `psrw ship` and `psrw sync-main`, Gate 2 `integration.sh` in `psrw promote`)
+take a machine-wide slot (`lib/gate_lock.py`) so concurrent sessions do not starve each other of CPU and memory.
+There are two pools. Every gate uses the **heavy** pool unless the repo's release branch declares
+`"gate_weight": "light"` in `.release.json`: then Gate 1 uses the **light** pool and does not queue behind other
+repos' heavy gates. Gate 2 and `psrw-gate-exec` are always heavy. `docs/lifecycle.md` says what qualifies as light.
+
+A gate that cannot get a slot prints who holds it (pid, repo, feature, how long it has run), repeats that once
+a minute, and retries every 5 s. When the timeout passes it exits 1 with
+`ERROR: TimeoutError: no <weight> gate slot free ...`: the gate did not run, and a post-merge wait rolls the
+merge back, and the timing log gets a `result: slot_timeout` line.
+
+Nesting (`PSRW_GATE_HELD`, set by the engine; do not set it by hand). Only a **direct child process** of a slot's
+holder shares that slot, as in `psrw-gate-exec a -- psrw-gate-exec b -- cmd`. Anything further down, such as
+`psrw-gate-exec` called from a gate script, takes a slot of its own if one is free and otherwise exits at once
+with an error: a command inside a slot never waits for another one, because that is how two gates deadlock. A
+heavy request from a direct child of a light gate is an error:
+a light slot never covers heavy work. The marker lists every slot a process sits in, outermost first
+(`slot0.lock:<pid>,slot1.lock:<pid>`): taking or freeing a slot of its own never drops an inherited entry. A
+process that holds more than one slot at once shares none of them with its children. Commands that take a repo lock (`psrw idea`, `refine`, `claim`, `unclaim`,
+`epic open|fanout|verify|sync`, `gc --apply`, `sync`, `ship`, `sync-main`, `promote`) refuse to start anywhere inside a
+slot: another command can hold that lock while it waits for the slot.
 
 | Env var | Default | Meaning |
 |---|---|---|
-| `PSRW_GATE_SLOTS` | auto | Max gates running at once on this machine. Unset: `1` while an iOS simulator is booted (`xcrun simctl list devices booted`) or memory is pressured, else `2`. A set value of `2`+ is also hard-clamped to `1` under memory pressure. On macOS, pressure is any of: `kern.memorystatus_vm_pressure_level` ≥ 2, `memory_pressure -Q` free < 20%, `vm.swapusage` used ≥ 8 GB, 1-minute load ≥ 2× CPU count; unreadable telemetry fails closed (`1`). On Linux it is `/proc/meminfo` swap above 70% (unset) or 85% (set). The choice and the triggering signal print as `[gate-lock] N gate slot(s): ...` |
-| `PSRW_GATE_TIMES` | `~/.cache/psrw/gate-times.jsonl` | Timing log: one JSON line per real Gate 1 / Gate 2 run (`repo`, `gate`, `feature`, `start`, `duration_s`, `result`), plus a `result: cache_hit` line (0.0s, left out of mean/max) per Gate 1 gate-cache hit. Read it with `psrw gate-times`. A write failure only warns |
+| `PSRW_GATE_SLOTS` | auto | Max **heavy** gates running at once on this machine. Unset: `1` while an iOS simulator is booted (`xcrun simctl list devices booted`) or the host is pressured, else `2`. A set value of `2`+ is also hard-clamped to `1` under pressure. On macOS, pressure is any of: `kern.memorystatus_vm_pressure_level` ≥ 4, `memory_pressure -Q` free < 20%, 1-minute load ≥ 2× CPU count; unreadable telemetry fails closed (`1`). On Linux it is 1-minute load ≥ 2× CPU count. Swap never clamps. The choice and the triggering signal print as `[gate-lock] N gate slot(s): ...` |
+| `PSRW_GATE_LIGHT_SLOTS` | `2` | Max **light** gates running at once, on top of the heavy ones. Clamped to `1`, never `0`, while an iOS simulator is booted or the host is pressured. `0` turns the light pool off: light gates become heavy gates (heavy pool, heavy wait limit), as before the pool existed. A value that is not a whole number also turns it off, with a notice. Read when a `psrw` process starts, so it does not reach one that is already waiting |
+| `PSRW_GATE_LOCK_TIMEOUT` | `600` light, `3600` heavy | Seconds to wait for a slot before giving up. A set value applies to both pools. Clamped to 0.1–14400; `nan`, `inf` and non-numbers are ignored with a notice. No wait is ever longer than 14400 s |
+| `PSRW_GATE_TIMES` | `~/.cache/psrw/gate-times.jsonl` | Timing log: one JSON line per real Gate 1 / Gate 2 run (`repo`, `gate`, `feature`, `start`, `duration_s`, `result`, `weight`, and `wait_s`: seconds spent waiting for the slot), plus a `result: cache_hit` line (0.0s, left out of mean/max) per Gate 1 gate-cache hit and a `result: slot_timeout` line (0.0s, left out too; `wait_s` is how long it waited) per gate that gave up waiting for a slot. Read it with `psrw gate-times`. A write failure only warns |
 | `PSRW_NO_SCCACHE` | unset | `1` stops Gate 1, Gate 2 and `psrw-gate-exec` from setting `RUSTC_WRAPPER=<sccache>` and `SCCACHE_DIR=/Volumes/MontM2/dev-cache/sccache`. They are set only when that volume is mounted, `sccache` is on PATH and `RUSTC_WRAPPER` is unset; a preset `SCCACHE_DIR` is kept |
-| `PSRW_GATE_LOCK_DIR` | `~/.cache/psrw/gate-locks` | Where slot files live (`flock`; released by the kernel if a gate dies) |
+| `PSRW_GATE_LOCK_DIR` | `~/.cache/psrw/gate-locks` | Where slot files live: `slot<N>.lock` (heavy) and `light<N>.lock` (light). The `flock` is the lock, and the kernel releases it if a gate dies. The JSON line inside (`pid`, `label`, `weight`, `acquired_at`, `repo`, `feature`, `gate`, `cmd`) only describes the holder to waiters. Keep the directory on a local disk, and never delete a slot file while gates run |
 | `PSRW_MAX_WIP` | `3` | Features one repo may have claimed at once (precedence: `PSRW_MAX_WIP` env > `.release.json` `max_wip` > `3`). `psrw claim` refuses a new claim at the limit; `--resume` and `--reopen` are exempt. `0` disables |

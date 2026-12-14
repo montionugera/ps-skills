@@ -44,6 +44,25 @@ against another ref (migration numbering, codegen drift, diffs vs a ref other th
 files sourced from outside the tree. For any of those use `--no-gate-cache`. More in
 `lib/gate_cache.py`.
 
+*Nothing that takes a repo lock runs inside a gate.* `psrw idea`, `refine`, `claim`, `unclaim`,
+`epic open`/`fanout`/`verify`/`sync`, `gc --apply`, `sync`, `ship`, `sync-main` and `promote` exit 1 when started inside a
+gate slot (from a gate script or under `psrw-gate-exec`): the command that holds the lock may be waiting for that
+slot. A gate script therefore only checks; it never drives the workflow (README, "Gate concurrency").
+
+*Gate weight (Gate 1 only).* Gates queue for a machine-wide slot (README, "Gate concurrency").
+With `"gate_weight": "light"` in `.release.json`, Gate 1 runs in the light pool and no longer
+waits behind other repos' heavy gates. Absent, `"heavy"` or anything else => heavy, the
+behaviour before the pool existed; a value that is neither prints a notice. `ship` reads the key
+from the `_release` worktree for both of its Gate 1 runs, so one commit on the release branch
+changes every lane at its next gate, and a feature that edits the key changes nothing until it
+has merged. Declare
+light only when Gate 1 finishes within about two minutes on an idle machine and starts no
+engine, compiler toolchain, container, browser or simulator (Godot, Blender, cargo, `go test`,
+Docker, Playwright, Xcode). Light gates run on top of the heavy ones, so a mislabelled gate takes
+the memory the heavy cap was protecting. A light gate that runs longer than 300 s prints a
+warning. Every row of the timing log records `weight` and `wait_s`; check real durations with
+`psrw gate-times`. Gate 2 and `psrw-gate-exec` are always heavy.
+
 **Gate 2 — `scripts/integration.sh`**, run by `promote` from the `_release` worktree,
 **on by default**. Opt out with `--no-gate2`. If the gate is requested and the script
 is missing, promote refuses — it never silently skips. `--allow-missing-gate2`

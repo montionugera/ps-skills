@@ -25,7 +25,7 @@ def _repo_name(tree: Path) -> str:
         return Path(tree).name
 
 
-def timed(gate: str, tree: Path, run, *, feature: str | None = None) -> int:
+def timed(gate: str, tree: Path, run, *, feature: str | None = None, extra: dict | None = None) -> int:
     """Run `run()` (returns an exit code), append its timing line, return the code."""
     start = datetime.now(timezone.utc)
     t0 = time.monotonic()
@@ -36,7 +36,7 @@ def timed(gate: str, tree: Path, run, *, feature: str | None = None) -> int:
         return rc
     finally:
         duration = round(time.monotonic() - t0, 1)
-        _append(gate, tree, feature, start, duration, result)
+        _append(gate, tree, feature, start, duration, result, extra)
         if gate == "gate1" and result != "error":
             _append_repo_timing(tree, start, duration, result == "pass")
 
@@ -45,9 +45,17 @@ def record_cache_hit(gate: str, tree: Path, *, feature: str | None = None) -> No
     _append(gate, tree, feature, datetime.now(timezone.utc), 0.0, "cache_hit")
 
 
-def _append(gate: str, tree: Path, feature: str | None, start: datetime, duration: float, result: str) -> None:
+def record_slot_timeout(gate: str, tree: Path, *, feature: str | None, weight: str, wait_s: float) -> None:
+    """A gate that gave up waiting for a slot. It never ran, so duration_s is 0.0."""
+    _append(gate, tree, feature, datetime.now(timezone.utc), 0.0, "slot_timeout",
+            {"weight": weight, "wait_s": wait_s})
+
+
+def _append(gate: str, tree: Path, feature: str | None, start: datetime, duration: float, result: str,
+            extra: dict | None = None) -> None:
     try:
         entry = {
+            **(extra or {}),
             "repo": _repo_name(tree),
             "gate": gate,
             "feature": feature or Path(tree).name,

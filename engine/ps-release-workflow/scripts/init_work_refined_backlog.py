@@ -39,6 +39,7 @@ from lib.owner import current_session_id, resolve_owner_id
 from lib.reconcile import reconcile_claims, reconcile_duplicate_worktrees
 from lib.repo import find_repo_root, is_ps_release_workflow_repo
 from lib.slug import slugify
+from lib.gate_lock import refuse_inside_slot
 from lib.state import file_lock, mutate_state
 
 
@@ -498,6 +499,8 @@ def main() -> int:
     p.add_argument("--owner", default=None)
     p.add_argument("--skip-readiness", action="store_true", help="bypass spec readiness check (for legacy features only)")
     args = p.parse_args()
+    if refuse_inside_slot("claim"):
+        return 1
 
     if args.resume and args.select_next:
         print("ERROR: --resume and --next are mutually exclusive", file=sys.stderr)

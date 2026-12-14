@@ -159,6 +159,21 @@ def test_cli_excludes_cache_hits_from_mean_and_max_and_counts_them(tmp_path):
     assert "gate2: 0 run(s), 1 cache hit(s)" in out
 
 
+def test_record_slot_timeout_writes_a_zero_second_row_with_weight_and_wait(_isolate_home, tmp_repo):
+    gate_times.record_slot_timeout("gate1", tmp_repo, feature="F-001", weight="heavy", wait_s=12.5)
+    (run,) = _lines(_isolate_home)
+    assert set(run) == FIELDS | {"weight", "wait_s"}
+    assert (run["result"], run["duration_s"], run["weight"], run["wait_s"]) == ("slot_timeout", 0.0, "heavy", 12.5)
+
+
+def test_cli_counts_slot_timeouts_apart_from_runs(tmp_path):
+    log = tmp_path / "t.jsonl"
+    rows = [{"repo": "r", "gate": "gate1", "feature": "F", "start": "s", "duration_s": d, "result": res}
+            for d, res in [(10.0, "pass"), (0.0, "slot_timeout")]]
+    log.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    assert "gate1: 1 run(s), mean 10.0s, max 10.0s, 1 slot timeout(s)" in _cli(env_log=log).stdout
+
+
 def _repo_rows(repo: Path) -> list[dict]:
     path = repo / ".claude/state/gate-timing.jsonl"
     return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
