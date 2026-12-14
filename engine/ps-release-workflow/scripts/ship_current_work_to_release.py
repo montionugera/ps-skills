@@ -12,6 +12,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -30,7 +31,7 @@ from lib import gate_cache
 from lib.git_ops import GitError, _run as git_run, branch_exists, commit_paths, is_dirty
 from lib import gate_times
 from lib.sccache_env import apply_sccache_env
-from lib.gate_lock import gate_slot
+from lib.gate_lock import LIGHT_WARN_SECS, gate_slot, refuse_inside_slot, weight_for
 from lib.hooks import HookPathError, resolve_hook
 from lib.main_sync import (
     _BOOKKEEPING_DIRS, _BOOKKEEPING_FILE,
@@ -54,7 +55,8 @@ class NotInFeatureWorktreeError(Exception): pass
 class FeatureNotReadyError(Exception): pass
 
 
-def _run_precheck(tree: Path, *, gate_base: str | None = None, feature: str | None = None) -> int | None:
+def _run_precheck(tree: Path, *, gate_base: str | None = None, feature: str | None = None,
+                  weight_tree: Path | None = None) -> int | None:
     """Run the Gate 1 script with cwd=tree; return its exit code.
 
     Gate 1 must resolve its script from the tree whose code it is verifying
@@ -67,6 +69,8 @@ def _run_precheck(tree: Path, *, gate_base: str | None = None, feature: str | No
     working. Raises GateFailedError when the hooks value itself is unusable: an
     unrunnable gate must refuse, never silently skip. Callers that have already
     committed a merge MUST roll it back around that raise (see ship_current_work).
+    `gate_weight` is read from `weight_tree` when given: ship passes the _release
+    worktree there, so an unmerged feature cannot pick its own pool.
     """
     try:
         precheck = resolve_hook(tree, "precheck")
@@ -77,14 +81,29 @@ def _run_precheck(tree: Path, *, gate_base: str | None = None, feature: str | No
         print(f"⚠️ Gate 1 SKIPPED — {precheck} not found in {tree}", file=sys.stderr)
         return None
     def run() -> int:
-        env = {k: v for k, v in os.environ.items() if k != "PSRW_GATE_BASE"}
-        if gate_base:
-            env["PSRW_GATE_BASE"] = gate_base
-        env = apply_sccache_env(env)
-        with gate_slot(f"gate1 {tree.name}"):
-            return gate_times.timed(
+        weight = weight_for(weight_tree or tree)
+        repo_name = gate_times._repo_name(tree)
+        who = feature or tree.name
+        asked = time.monotonic()
+        with gate_slot(f"gate1 {repo_name} {who}", weight=weight,
+                       meta={"repo": repo_name, "feature": who, "gate": "gate1", "cmd": precheck.name},
+                       on_timeout=lambda waited: gate_times.record_slot_timeout(
+                           "gate1", tree, feature=feature, weight=weight, wait_s=waited)):
+            wait_s = round(time.monotonic() - asked, 1)
+            # Built inside the slot so the gate script inherits PSRW_GATE_HELD.
+            env = {k: v for k, v in os.environ.items() if k != "PSRW_GATE_BASE"}
+            if gate_base:
+                env["PSRW_GATE_BASE"] = gate_base
+            env = apply_sccache_env(env)
+            started = time.monotonic()
+            rc = gate_times.timed(
                 "gate1", tree, lambda: subprocess.run([str(precheck)], cwd=tree, env=env).returncode,
-                feature=feature)
+                feature=feature, extra={"weight": weight, "wait_s": wait_s})
+            ran = time.monotonic() - started
+            if weight == "light" and ran > LIGHT_WARN_SECS:
+                print(f"⚠️ light Gate 1 ran {ran:.0f}s (over {LIGHT_WARN_SECS:.0f}s): it no longer fits the light "
+                      f"pool. Set gate_weight to heavy or trim the gate", file=sys.stderr)
+            return rc
     # Opt-in (.release.json gate_cache): skips the run on a recent PASS for this
     # exact tree. A no-op unless enabled — see lib/gate_cache.py for the risks.
     return gate_cache.run_cached(
@@ -343,7 +362,7 @@ def ship_current_work(
     # (audit A5: resolving from `repo` ran the main checkout's precheck against
     # the main checkout's code). Missing precheck warns loudly but allows.
     pre_tree_sha = git_run(worktree, "rev-parse", "HEAD^{tree}").stdout.strip()
-    rc = _run_precheck(worktree, feature=feature_id)
+    rc = _run_precheck(worktree, feature=feature_id, weight_tree=rel_wt)
     if rc is not None and rc != 0:
         raise GateFailedError(f"Gate 1 (scripts/precheck.sh) failed in {worktree}")
     post_tree_sha = git_run(worktree, "rev-parse", "HEAD^{tree}").stdout.strip()
@@ -548,6 +567,8 @@ def main() -> int:
                    help="never sweep sibling worktrees, even with --sweep-siblings "
                         "(same as PSRW_NO_SIBLING_SWEEP=1)")
     args = p.parse_args()
+    if refuse_inside_slot("ship"):
+        return 1
     if args.no_gate_cache:
         os.environ["PSRW_GATE_CACHE"] = "off"
 
@@ -560,7 +581,7 @@ def main() -> int:
     except (DirtyTreeError, GateFailedError, NotInFeatureWorktreeError,
             NoReleaseInProgressError, CatalogEntryNotFoundError, GitError,
             FeatureNotReadyError, MainSyncConflictError, ReleaseFrozenError,
-            RuntimeError) as e:
+            RuntimeError, TimeoutError) as e:
         print(f"ERROR: {type(e).__name__}: {e}", file=sys.stderr)
         return 1
     print(json.dumps(result))

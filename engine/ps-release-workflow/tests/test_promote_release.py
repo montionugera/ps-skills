@@ -1308,3 +1308,25 @@ def test_cleanup_backs_up_uncommitted_release_files(tmp_repo_with_release: Path,
     backups = list(backup_root.rglob("spec.md"))
     assert len(backups) == 1 and backups[0].read_text() == "someone's draft\n"
     assert backups[0].relative_to(backup_root).parts[0] == tmp_repo_with_release.name
+
+
+def test_promote_gate2_slot_timeout_unfreezes_and_main_reports_it(
+        tmp_repo_with_release: Path, fixed_owner: str, monkeypatch, capsys):
+    import sys as _sys
+    import scripts.promote_release as promote_mod
+    from lib.release_freeze import frozen_since
+    from tests._helpers import full_heavy_pool
+    _setup_and_ship_feature(tmp_repo_with_release, fixed_owner)
+    with full_heavy_pool(monkeypatch):
+        with pytest.raises(TimeoutError, match="no heavy gate slot free"):
+            promote_release(tmp_repo_with_release, run_gate2=True, run_deploy=False, push=False, use_pr=False)
+        assert frozen_since(tmp_repo_with_release, "1.1") is None
+        monkeypatch.chdir(tmp_repo_with_release)
+        monkeypatch.setattr(_sys, "argv", ["promote_release.py", "--direct", "--no-push"])
+        assert promote_mod.main() == 1
+    assert "ERROR: TimeoutError: no heavy gate slot free" in capsys.readouterr().err
+    assert frozen_since(tmp_repo_with_release, "1.1") is None
+    assert not _gate2_marker(tmp_repo_with_release).exists()
+    from lib.gate_times import last_runs
+    assert [(r["feature"], r["result"], r["weight"]) for r in last_runs(50) if r["gate"] == "gate2"] == [
+        ("release/1.1", "slot_timeout", "heavy")] * 2

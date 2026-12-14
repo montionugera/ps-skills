@@ -25,6 +25,7 @@ from lib.main_sync import (
 )
 from lib.release_freeze import ReleaseFrozenError, frozen_since
 from lib.repo import find_repo_root
+from lib.gate_lock import refuse_inside_slot
 from lib.state import file_lock
 from scripts.ship_current_work_to_release import GateFailedError, _run_precheck
 
@@ -96,6 +97,8 @@ def main(argv: list[str] | None = None) -> int:
                    help="force a real Gate 1 run even if the opt-in gate_cache has a "
                         "recent PASS for this tree (same as PSRW_GATE_CACHE=off)")
     args = p.parse_args(argv)
+    if refuse_inside_slot("sync-main"):
+        return 1
     if args.no_gate_cache:
         os.environ["PSRW_GATE_CACHE"] = "off"
 

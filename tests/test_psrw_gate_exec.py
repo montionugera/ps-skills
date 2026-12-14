@@ -13,8 +13,8 @@ BIN = REPO / "bin" / "psrw-gate-exec"
 
 def _base_env(lock_dir: Path, **extra: str) -> dict[str, str]:
     env = os.environ.copy()
-    env.pop("PSRW_GATE_SLOTS", None)
-    env.pop("PSRW_GATE_LOCK_TIMEOUT", None)
+    for var in ("PSRW_GATE_SLOTS", "PSRW_GATE_LOCK_TIMEOUT", "PSRW_GATE_LIGHT_SLOTS", "PSRW_GATE_HELD"):
+        env.pop(var, None)
     env["PSRW_GATE_LOCK_DIR"] = str(lock_dir)
     env.update(extra)
     return env
@@ -329,3 +329,59 @@ def test_binary_opt_out_leaves_child_env_clean(tmp_path: Path) -> None:
     )
     assert res.returncode == 0, res.stderr
     assert res.stdout.strip() == ""
+
+
+def test_nested_gate_exec_shares_the_outer_slot(tmp_path: Path) -> None:
+    res = subprocess.run(
+        [str(BIN), "outer", "--", str(BIN), "inner", "--", sys.executable, "-c", "print('ran')"],
+        env=_base_env(tmp_path / "locks", PSRW_GATE_SLOTS="1", PSRW_GATE_LOCK_TIMEOUT="2"),
+        capture_output=True, text=True,
+    )
+    assert res.returncode == 0, res.stderr
+    assert res.stdout.strip() == "ran"
+    assert "inner: already inside gate slot slot0.lock" in res.stderr
+
+
+def test_gate_exec_below_a_shell_step_does_not_reuse_and_cannot_wait_for_its_own_outer_slot(tmp_path: Path) -> None:
+    import time
+
+    step = f"import subprocess, sys\nsys.exit(subprocess.run([{str(BIN)!r}, 'inner', '--', sys.executable, '-c', 'print(1)']).returncode)\n"
+    started = time.monotonic()
+    res = subprocess.run(
+        [str(BIN), "outer", "--", sys.executable, "-c", step],
+        env=_base_env(tmp_path / "locks", PSRW_GATE_SLOTS="1", PSRW_GATE_LOCK_TIMEOUT="30"),
+        capture_output=True, text=True, timeout=60,
+    )
+    assert time.monotonic() - started < 20
+    assert res.returncode == 1, res.stderr
+    assert "ERROR: no heavy gate slot is free for 'inner', and a command inside gate slot slot0.lock" in res.stderr
+    assert "never waits for another one" in res.stderr
+    assert "already inside" not in res.stderr
+    assert res.stdout == ""
+
+
+def test_holder_record_keeps_argv0_only(tmp_path: Path) -> None:
+    import json
+
+    lock_dir = tmp_path / "locks"
+    res = subprocess.run(
+        [str(BIN), "render", "--", sys.executable, "-c",
+         f"from pathlib import Path; print((Path({str(lock_dir)!r}) / 'slot0.lock').read_text())", "--token=SECRET"],
+        env=_base_env(lock_dir, PSRW_GATE_SLOTS="1"), capture_output=True, text=True,
+    )
+    assert res.returncode == 0, res.stderr
+    rec = json.loads(res.stdout)
+    assert (rec["label"], rec["gate"], rec["cmd"], rec["weight"]) == ("render", "exec", Path(sys.executable).name, "heavy")
+    assert "SECRET" not in res.stdout
+
+
+def test_psrw_verbs_refuse_to_start_inside_a_gate_slot(tmp_path: Path) -> None:
+    scripts = REPO / "engine" / "ps-release-workflow" / "scripts"
+    for script, verb in (("ship_current_work_to_release.py", "ship"), ("sync_main.py", "sync-main"),
+                         ("promote_release.py", "promote")):
+        res = subprocess.run(
+            [str(BIN), "outer", "--", sys.executable, str(scripts / script)],
+            env=_base_env(tmp_path / "locks"), cwd=tmp_path, capture_output=True, text=True, timeout=60,
+        )
+        assert res.returncode == 1, res.stderr
+        assert f"ERROR: psrw {verb} cannot run inside gate slot slot0.lock" in res.stderr

@@ -358,6 +358,18 @@ def test_dirty_tree_bypasses_cache_and_records_nothing(gate: Gate, clock, capsys
     assert "dirty" in capsys.readouterr().err
 
 
+def test_a_slot_timeout_on_a_bypassed_cache_is_not_retried(gate: Gate, clock, monkeypatch, capsys):
+    from lib.gate_times import last_runs
+    from tests._helpers import full_heavy_pool
+    (gate.repo / "scratch.txt").write_text("uncommitted\n")
+    with full_heavy_pool(monkeypatch):
+        with pytest.raises(TimeoutError):
+            gate.run()
+    assert gate.runs == 0
+    assert [r["result"] for r in last_runs(10)] == ["slot_timeout"]
+    assert "gate cache unavailable" not in capsys.readouterr().err
+
+
 def test_state_file_itself_does_not_make_the_tree_dirty(tmp_repo: Path, tmp_path, clock, monkeypatch):
     """Even in a repo that forgot to gitignore .claude/state/."""
     monkeypatch.delenv("PSRW_GATE_CACHE", raising=False)

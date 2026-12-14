@@ -8,6 +8,7 @@ import json
 import sys
 from pathlib import Path
 
+from lib.gate_lock import refuse_inside_slot
 from scripts.epic import epic_sync
 
 
@@ -18,6 +19,8 @@ def main() -> int:
     )
     p.add_argument("--json", action="store_true", help="output JSON")
     args = p.parse_args()
+    if refuse_inside_slot("sync"):
+        return 1
 
     try:
         res = epic_sync(Path.cwd())

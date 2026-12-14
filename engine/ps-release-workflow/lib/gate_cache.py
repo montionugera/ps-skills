@@ -256,21 +256,23 @@ def run_cached(tree: Path, precheck: Path, run: Callable[[], int],
     if _skip_e2e_active():
         print("gate cache bypassed: PSRW_SKIP_E2E is set — running precheck", file=sys.stderr)
         return run()
+    usable = False
     try:
         tsha = _tree_sha(tree)
         clean = _is_clean(tree) if tsha else None
-        if tsha is None or clean is None:
-            return run()
-        if not clean:
+        if tsha is not None and clean is False:
             print("gate cache bypassed: working tree is dirty — running precheck", file=sys.stderr)
-            return run()
-        ghash = gate_hash(tree, precheck)
-        path = find_repo_root(tree) / STATE_REL
-        key = hashlib.sha256(
-            f"{tsha}\0{ghash}\0{_main_sha(tree)}\0{_env_salt()}".encode()
-        ).hexdigest()
+        elif tsha is not None and clean:
+            ghash = gate_hash(tree, precheck)
+            path = find_repo_root(tree) / STATE_REL
+            key = hashlib.sha256(
+                f"{tsha}\0{ghash}\0{_main_sha(tree)}\0{_env_salt()}".encode()
+            ).hexdigest()
+            usable = True
     except (OSError, ValueError, RepoNotFoundError) as e:
         print(f"gate cache unavailable ({e}) — running precheck", file=sys.stderr)
+    if not usable:
+        # Outside the try: an OSError from the gate itself (a slot TimeoutError is one) must not run it twice.
         return run()
 
     if not _forced_off():

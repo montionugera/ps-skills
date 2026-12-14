@@ -12,6 +12,7 @@ from pathlib import Path
 from lib.git_ops import _run as git_run, GitError
 from lib.release_freeze import is_release_frozen
 from lib.repo import find_repo_root, is_ps_release_workflow_repo
+from lib.gate_lock import refuse_inside_slot
 from lib.state import file_lock, mutate_state
 from lib.worktree_gc import (
     gc_lock_key,
@@ -172,6 +173,8 @@ def main() -> int:
     parser.add_argument("--repo", type=Path, default=None, help="Target repository root.")
 
     args = parser.parse_args()
+    if args.apply and refuse_inside_slot("gc --apply"):
+        return 1
 
     repo = find_repo_root(args.repo or Path.cwd())
     if not is_ps_release_workflow_repo(repo):

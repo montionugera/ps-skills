@@ -28,12 +28,16 @@ def main() -> int:
               f"{r.get('duration_s', 0):>7}  {r.get('result', '?'):<9} {r.get('feature', '?')}")
     for gate in sorted({r.get("gate") for r in runs if r.get("gate")}):
         hits = sum(1 for r in runs if r.get("gate") == gate and r.get("result") == "cache_hit")
-        secs = [float(r.get("duration_s", 0)) for r in runs if r.get("gate") == gate and r.get("result") != "cache_hit"]
+        timeouts = sum(1 for r in runs if r.get("gate") == gate and r.get("result") == "slot_timeout")
+        secs = [float(r.get("duration_s", 0)) for r in runs
+                if r.get("gate") == gate and r.get("result") not in ("cache_hit", "slot_timeout")]
         parts = [f"{len(secs)} run(s)"]
         if secs:
             parts += [f"mean {sum(secs) / len(secs):.1f}s", f"max {max(secs):.1f}s"]
         if hits:
             parts.append(f"{hits} cache hit(s)")
+        if timeouts:
+            parts.append(f"{timeouts} slot timeout(s)")
         print(f"{gate}: {', '.join(parts)}")
     return 0
 

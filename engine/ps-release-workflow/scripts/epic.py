@@ -19,6 +19,7 @@ from lib.git_ops import GitError, _run as git_run, commit_paths, is_dirty
 from lib.hooks import HookPathError, resolve_hook
 from lib.repo import find_repo_root
 from lib.slug import SlugError, slugify
+from lib.gate_lock import refuse_inside_slot
 from lib.state import file_lock, mutate_state
 from scripts.new_idea import ACCEPTANCE_SECTION
 from scripts.new_idea import LEGACY_SPEC_TEMPLATE as LEGACY_IDEA_SPEC_TEMPLATE
@@ -453,6 +454,8 @@ def main() -> int:
         "sync", help="merge release/<v> into this feature branch (run in the feature worktree)")
 
     args = p.parse_args()
+    if args.cmd != "plan" and refuse_inside_slot(f"epic {args.cmd}"):
+        return 1
     repo = find_repo_root(Path.cwd())
     try:
         if args.cmd == "open":
