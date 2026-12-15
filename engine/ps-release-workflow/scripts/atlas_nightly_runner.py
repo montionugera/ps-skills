@@ -19,14 +19,16 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from lib import gate_times
-from lib.gate_lock import gate_slot
+from lib.gate_lock import gate_slot, refuse_inside_slot
 from lib.hooks import resolve_hook
 from lib.release_integrity import is_bookkeeping_path
 from lib.sccache_env import apply_sccache_env
+from lib.state import file_lock
 
 REPOS = ("atlas-world-svc", "atlas-character-forge", "atlas-map-forge")
 DEFAULT_REPOS_ROOT = Path.home() / "workspace/repos"
 DEFAULT_DB = Path.home() / "OpenBot/Shared/Data/agent-data.db"
+LOCK_WAIT_SECS = 3600.0
 
 
 def release_tree(repo: Path) -> Path:
@@ -69,6 +71,14 @@ def insert_incident(db: Path, repo_name: str, head: str, log: Path) -> None:
         conn.close()
 
 
+def _clean_head(tree: Path) -> str | None:
+    """HEAD when the worktree matches it exactly, else None."""
+    status = _git(tree, "status", "--porcelain", "--untracked-files=normal")
+    if status.returncode != 0 or status.stdout.strip():
+        return None
+    return gate_times.head_sha(tree)
+
+
 def run_repo(repo: Path, db: Path) -> bool:
     """Run one repo's nightly gates; False on a failed or impossible run."""
     tree = release_tree(repo)
@@ -76,29 +86,43 @@ def run_repo(repo: Path, db: Path) -> bool:
         print(f"[nightly] {repo.name}: no _release worktree, nothing to check")
         gate_times._append("nightly", repo, "nightly", datetime.now(timezone.utc), 0.0, "no_release")
         return True
-    precheck, integ = resolve_hook(tree, "precheck"), resolve_hook(tree, "integration")
-    log = gate_times.gate_log_path(tree, "nightly")
+    recorded = False
+    head, stable = None, False
+    try:
+        precheck, integ = resolve_hook(tree, "precheck"), resolve_hook(tree, "integration")
+        log = gate_times.gate_log_path(tree, "nightly")
 
-    def run() -> int:
-        env = apply_sccache_env(dict(os.environ))
-        rc = gate_times.run_teed([str(precheck), "--no-install"], cwd=tree,
-                                 env={**env, "PRECHECK_FULL": "1"}, log=log)
-        return rc or gate_times.run_teed([str(integ)], cwd=tree, env=env, log=log)
+        def run() -> int:
+            nonlocal stable
+            if head is None:
+                print(f"[nightly] {repo.name}: _release is dirty or unreadable, gates not run", file=sys.stderr)
+                return 1
+            env = apply_sccache_env(dict(os.environ))
+            rc = gate_times.run_teed([str(precheck), "--no-install"], cwd=tree,
+                                     env={**env, "PRECHECK_FULL": "1"}, log=log)
+            rc = rc or gate_times.run_teed([str(integ)], cwd=tree, env=env, log=log)
+            stable = _clean_head(tree) == head
+            if not stable:
+                print(f"[nightly] {repo.name}: _release moved or became dirty during the run", file=sys.stderr)
+                return rc or 1
+            return rc
 
-    with gate_slot(f"nightly {repo.name}",
-                   meta={"repo": repo.name, "feature": "nightly", "gate": "nightly", "cmd": precheck.name}):
-        # Read after the slot wait: a ship may have merged into _release while queued.
-        head = gate_times.head_sha(tree)
-        clean = _git(tree, "status", "--porcelain", "--untracked-files=no")
-        rc = gate_times.timed("nightly", tree, run, feature="nightly", log_path=log,
-                              extra={"sha": head, "tier": "full"})
+        # Same order as ship and promote: the _release lock first, then the gate slot.
+        with file_lock(tree, timeout=LOCK_WAIT_SECS):
+            with gate_slot(f"nightly {repo.name}",
+                           meta={"repo": repo.name, "feature": "nightly", "gate": "nightly", "cmd": precheck.name}):
+                head = _clean_head(tree)
+                recorded = True  # from here timed() writes the row, also when run() raises
+                rc = gate_times.timed("nightly", tree, run, feature="nightly", log_path=log,
+                                      extra={"sha": head, "tier": "full"}, fail_on_skip=True)
+    except Exception as e:
+        if not recorded:
+            gate_times._append("nightly", repo, "nightly", datetime.now(timezone.utc), 0.0, "error",
+                               {"error": f"{type(e).__name__}: {e}"[:300]})
+        raise
     if rc == 0:
         return True
-    if gate_times.head_sha(tree) != head:
-        print(f"[nightly] {repo.name}: _release moved during the run, no incident recorded", file=sys.stderr)
-    elif clean.returncode != 0 or clean.stdout.strip():
-        print(f"[nightly] {repo.name}: _release has uncommitted changes, no incident recorded", file=sys.stderr)
-    elif head and scoped_gate1_passed(repo.name, tree, head):
+    if stable and scoped_gate1_passed(repo.name, tree, head):
         insert_incident(db, repo.name, head, log)
         print(f"[nightly] {repo.name}: nightly-selector-hole incident recorded")
     return False
@@ -109,6 +133,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--dry-run", action="store_true", help="print what would run; run and write nothing")
     p.add_argument("--repos-root", type=Path, default=DEFAULT_REPOS_ROOT)
     args = p.parse_args(argv)
+    if not args.dry_run and refuse_inside_slot("atlas-nightly"):
+        return 1
     db = Path(os.environ.get("PSRW_INCIDENTS_DB") or DEFAULT_DB)
     ok = True
     for name in REPOS:

@@ -1,4 +1,5 @@
 """Gate timing log (lib/gate_times.py) and the `psrw gate-times` verb."""
+import contextlib
 import datetime as dt
 import json
 import os
@@ -381,14 +382,12 @@ def test_a_background_child_holding_the_pipe_does_not_hang_the_gate(tmp_path, mo
     assert time.monotonic() - began < 2
 
 
-@pytest.mark.parametrize("scoped_pass,incidents", [(True, 1), (False, 0)])
-def test_nightly_logs_and_records_a_selector_hole(_isolate_home, tmp_path, monkeypatch, scoped_pass, incidents):
-    from scripts import atlas_nightly_runner as nightly
+def _nightly_repo(tmp_path, monkeypatch, *, precheck="exit 0", integ="exit 0", scoped_pass=True):
     repo = tmp_path / "atlas-map-forge"
     tree = repo / ".claude/worktrees/_release"
     monkeypatch.setattr(gate_times, "_repo_name", lambda _tree: "atlas-map-forge")
-    _script(tree / "scripts" / "precheck.sh", '[ "$PRECHECK_FULL" = 1 ] && [ "$1" = --no-install ] && exit 1\nexit 0')
-    _script(tree / "scripts" / "integration.sh", "exit 0")
+    _script(tree / "scripts" / "precheck.sh", precheck)
+    _script(tree / "scripts" / "integration.sh", integ)
     git = lambda *a: subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", *a], cwd=tree,
                                     check=True, capture_output=True, text=True).stdout.strip()
     (tree / ".gitignore").write_text(".claude/state/\n")  # as in the real repos; Gate 1 writes there
@@ -404,12 +403,97 @@ def test_nightly_logs_and_records_a_selector_hole(_isolate_home, tmp_path, monke
     with sqlite3.connect(db) as conn:
         conn.execute("CREATE TABLE incidents (alert_key TEXT UNIQUE, source, service, severity, title, summary,"
                      " owner_agent, status, recurrence_count, created_at, updated_at)")
-    assert nightly.run_repo(repo, db) is False
-    row = _lines(_isolate_home)[-1]
-    assert (row["gate"], row["result"], row["tier"]) == ("nightly", "fail", "full")
+    return repo, tree, db
+
+
+def _nightly_outcome(home: Path, db: Path):
+    row = [r for r in _lines(home) if r["gate"] == "nightly"][-1]
     with sqlite3.connect(db) as conn:
-        rows = conn.execute("SELECT source, service FROM incidents").fetchall()
-    assert rows == [("nightly-selector-hole", "atlas-map-forge")] * incidents
+        return row, conn.execute("SELECT source, service FROM incidents").fetchall()
+
+
+HOLE = [("nightly-selector-hole", "atlas-map-forge")]
+
+
+@pytest.mark.parametrize("scoped_pass,incidents", [(True, HOLE), (False, [])])
+def test_nightly_logs_and_records_a_selector_hole(_isolate_home, tmp_path, monkeypatch, scoped_pass, incidents):
+    from scripts import atlas_nightly_runner as nightly
+    repo, _, db = _nightly_repo(tmp_path, monkeypatch, scoped_pass=scoped_pass,
+                                precheck='[ "$PRECHECK_FULL" = 1 ] && [ "$1" = --no-install ] && exit 1\nexit 0')
+    assert nightly.run_repo(repo, db) is False
+    row, rows = _nightly_outcome(_isolate_home, db)
+    assert (row["result"], row["tier"], rows) == ("fail", "full", incidents)
+
+
+def test_nightly_fails_on_a_skip_and_records_the_hole(_isolate_home, tmp_path, monkeypatch):
+    from scripts import atlas_nightly_runner as nightly
+    repo, _, db = _nightly_repo(tmp_path, monkeypatch, integ="echo '[gate-skip] browser no-env'")
+    assert nightly.run_repo(repo, db) is False
+    row, rows = _nightly_outcome(_isolate_home, db)
+    assert (row["result"], row["skips"], rows) == ("fail", 1, HOLE)
+
+
+def test_nightly_slot_timeout_leaves_one_error_row_per_repo(_isolate_home, tmp_path, monkeypatch):
+    from scripts import atlas_nightly_runner as nightly
+    for name in nightly.REPOS:
+        (tmp_path / name / ".claude/worktrees/_release").mkdir(parents=True)
+
+    def busy(*a, **k):
+        raise TimeoutError("no gate slot")
+
+    monkeypatch.setattr(nightly, "gate_slot", busy)
+    assert nightly.main(["--repos-root", str(tmp_path)]) == 1
+    rows = _lines(_isolate_home)
+    assert [(r["gate"], r["result"]) for r in rows] == [("nightly", "error")] * 3
+    assert all("no gate slot" in r["error"] for r in rows)
+
+
+def test_nightly_takes_the_release_lock_before_the_slot(_isolate_home, tmp_path, monkeypatch):
+    from scripts import atlas_nightly_runner as nightly
+    repo, tree, db = _nightly_repo(tmp_path, monkeypatch, scoped_pass=False)
+    events = []
+
+    def spy(name, real):
+        @contextlib.contextmanager
+        def wrapped(*a, **k):
+            events.append((name, a[0]))
+            with real(*a, **k):
+                yield
+        return wrapped
+
+    monkeypatch.setattr(nightly, "file_lock", spy("lock", nightly.file_lock))
+    monkeypatch.setattr(nightly, "gate_slot", spy("slot", nightly.gate_slot))
+    assert nightly.run_repo(repo, db) is True
+    assert [e[0] for e in events] == ["lock", "slot"] and events[0][1] == tree
+
+
+def test_a_held_release_lock_times_out_into_an_error_row(_isolate_home, tmp_path, monkeypatch):
+    from scripts import atlas_nightly_runner as nightly
+    repo, tree, db = _nightly_repo(tmp_path, monkeypatch, scoped_pass=False)
+    monkeypatch.setattr(nightly, "LOCK_WAIT_SECS", 0.1)
+    with nightly.file_lock(tree), pytest.raises(TimeoutError):
+        nightly.run_repo(repo, db)
+    assert _lines(_isolate_home)[-1]["result"] == "error"
+
+
+@pytest.mark.parametrize("integ", [
+    "git -c user.email=t@t -c user.name=t commit -q --allow-empty -m moved",
+    "echo '# edited' >> precheck-note; touch stray.txt"])
+def test_nightly_never_passes_a_moved_or_dirtied_release(_isolate_home, tmp_path, monkeypatch, integ):
+    from scripts import atlas_nightly_runner as nightly
+    repo, _, db = _nightly_repo(tmp_path, monkeypatch, integ=integ)
+    assert nightly.run_repo(repo, db) is False
+    row, rows = _nightly_outcome(_isolate_home, db)
+    assert (row["result"], rows) == ("fail", [])  # no trustworthy SHA to blame
+
+
+def test_nightly_does_not_run_gates_on_a_dirty_release(_isolate_home, tmp_path, monkeypatch):
+    from scripts import atlas_nightly_runner as nightly
+    repo, tree, db = _nightly_repo(tmp_path, monkeypatch, precheck="touch ran")
+    (tree / "uncommitted.py").write_text("")
+    assert nightly.run_repo(repo, db) is False
+    row, rows = _nightly_outcome(_isolate_home, db)
+    assert (row["result"], rows, (tree / "ran").exists()) == ("fail", [], False)
 
 
 def test_nightly_dry_run_writes_nothing(_isolate_home, tmp_path, capsys):
@@ -456,3 +540,56 @@ def test_a_stalled_terminal_does_not_hide_a_skip_line(tmp_path, monkeypatch):
         reader.join(5)
         os.close(read_end)
     assert rc == 1
+
+
+def test_gate2_fails_closed_when_a_reader_hits_eio(_isolate_home, tmp_path, monkeypatch):
+    real_read = os.read
+
+    def eio(fd, size):
+        if threading.current_thread().name.startswith("psrw-gate-reader"):
+            raise OSError(5, "Input/output error")
+        return real_read(fd, size)
+
+    monkeypatch.setattr(gate_times.os, "read", eio)
+    sh = _script(tmp_path / "integration.sh", "echo '[gate-skip] unseen'\nexit 0")
+    log = tmp_path / "out.log"
+    run = lambda: gate_times.run_teed([str(sh)], cwd=tmp_path, env=dict(os.environ), log=log)
+    assert gate_times.timed("gate2", tmp_path, run, log_path=log, fail_on_skip=True) != 0
+    row = _lines(_isolate_home)[-1]
+    assert (row["result"], row["skips"]) == ("fail", None)
+
+
+def test_a_never_drained_terminal_cannot_block_the_timing_row(_isolate_home, tmp_path, monkeypatch):
+    monkeypatch.setattr(gate_times, "_DRAIN_SECS", 0.2)
+    sh = _script(tmp_path / "integration.sh",
+                 "head -c 300000 /dev/zero | tr '\\0' x\necho\necho '[gate-skip] last'")
+    log = tmp_path / "out.log"
+    read_end, write_end = os.pipe()
+    saved = os.dup(1), os.dup(2)
+    done = []
+
+    def gate():
+        run = lambda: gate_times.run_teed([str(sh)], cwd=tmp_path, env=dict(os.environ), log=log)
+        done.append(gate_times.timed("gate2", tmp_path, run, log_path=log, fail_on_skip=True))
+
+    worker = threading.Thread(target=gate, daemon=True)
+    try:
+        os.dup2(write_end, 1)
+        os.dup2(write_end, 2)
+        worker.start()
+        worker.join(15)  # nothing reads the pipe while the gate runs
+        returned = list(done)
+    finally:
+        os.set_blocking(read_end, False)
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:  # release the stalled printer before restoring the fds
+            try:
+                os.read(read_end, 65536)
+            except BlockingIOError:
+                time.sleep(0.05)
+        os.dup2(saved[0], 1)
+        os.dup2(saved[1], 2)
+        for fd in (*saved, write_end, read_end):
+            os.close(fd)
+    assert returned == [1]
+    assert _lines(_isolate_home)[-1]["skips"] == 1

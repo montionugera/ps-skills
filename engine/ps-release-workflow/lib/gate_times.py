@@ -7,6 +7,7 @@ import json
 import os
 import queue
 import re
+import select
 import subprocess
 import sys
 import threading
@@ -41,8 +42,26 @@ def gate_log_path(tree: Path, gate: str) -> Path:
     return log_path().parent / "gate-logs" / f"{_repo_name(tree)}-{gate}-{start}.log"
 
 
+def _incomplete_marker(log: Path) -> Path:
+    return log.with_name(log.name + ".incomplete")
+
+
+def _warn(message: str) -> None:
+    """stderr, dropped rather than blocking when the terminal downstream is stalled."""
+    try:
+        sys.stderr.flush()
+        if select.select([], [2], [], 1.0)[1]:
+            os.write(2, (message[:500] + "\n").encode())
+    except (OSError, ValueError):
+        pass
+
+
 def run_teed(cmd: list[str], *, cwd: Path, env: dict, log: Path) -> int:
-    """subprocess.run(cmd).returncode, with stdout+stderr also appended to `log`."""
+    """subprocess.run(cmd).returncode, with stdout+stderr also appended to `log`.
+
+    A stream that could not be read to its end leaves a marker beside the log, so it is never
+    counted as skip-free.
+    """
     sink = None
     try:
         log.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -81,20 +100,27 @@ def run_teed(cmd: list[str], *, cwd: Path, env: dict, log: Path) -> int:
                 broken.add(fd)
 
     # Reading never waits on the terminal, so a stalled one cannot keep lines out of the log.
+    finished: set[int] = set()
+
     def pump(pipe, fd: int) -> None:
-        while chunk := os.read(pipe.fileno(), 65536):
-            live.put((fd, chunk))
-            with lock:
-                head, sep, pending[fd] = (pending[fd] + chunk).rpartition(b"\n")
-                if sep:
-                    record(head + sep)  # whole lines only, so the two streams cannot split one
+        try:
+            while chunk := os.read(pipe.fileno(), 65536):
+                live.put((fd, chunk))
+                with lock:
+                    head, sep, pending[fd] = (pending[fd] + chunk).rpartition(b"\n")
+                    if sep:
+                        record(head + sep)  # whole lines only, so the two streams cannot split one
+            finished.add(fd)
+        except Exception as e:
+            _warn(f"⚠️  gate output read failed ({e})")
+            pipe.close()  # the gate gets EPIPE instead of blocking on a pipe nobody reads
 
     sys.stdout.flush()
     sys.stderr.flush()
     try:
         proc = subprocess.Popen(cmd, cwd=cwd, env={**env, "PYTHONUNBUFFERED": "1"},
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        pumps = [threading.Thread(target=pump, args=(pipe, fd), daemon=True)
+        pumps = [threading.Thread(target=pump, args=(pipe, fd), daemon=True, name=f"psrw-gate-reader-{fd}")
                  for pipe, fd in ((proc.stdout, 1), (proc.stderr, 2))]
         printer = threading.Thread(target=forward, daemon=True)
         for t in (printer, *pumps):
@@ -108,8 +134,17 @@ def run_teed(cmd: list[str], *, cwd: Path, env: dict, log: Path) -> int:
         deadline = time.monotonic() + _DRAIN_SECS
         for t in pumps:
             t.join(max(0.0, deadline - time.monotonic()))
+        if finished != {1, 2}:
+            _warn("⚠️  gate output is incomplete: a reader failed or a leftover process holds the pipe")
+            try:
+                _incomplete_marker(log).touch(mode=0o600)
+            except OSError:
+                with lock:
+                    if sink is not None:
+                        sink.close()
+                    log.unlink(missing_ok=True)
         live.put(None)
-        printer.join()
+        printer.join(_DRAIN_SECS)
         return rc
     finally:
         with lock:
@@ -147,11 +182,13 @@ def changed_files(tree: Path, script: Path, *, env: dict, base: str | None = Non
 
 
 def _count_skips(log: Path) -> int | None:
+    if _incomplete_marker(log).exists():
+        return None
     try:
         text = _ANSI.sub(b"", log.read_bytes()).replace(b"\r", b"\n")  # colour or progress bars
         return len(_SKIP_LINE.findall(text))
     except OSError as e:
-        print(f"⚠️  cannot count [gate-skip] lines ({e})", file=sys.stderr)
+        _warn(f"⚠️  cannot count [gate-skip] lines ({e})")
         return None
 
 
@@ -176,7 +213,7 @@ def timed(gate: str, tree: Path, run, *, feature: str | None = None, extra: dict
             if fail_on_skip and skips != 0:
                 why = "[gate-skip] lines could not be counted" if skips is None else \
                     f"{skips} [gate-skip] line(s) detected"
-                print(f"[psrw] Gate {gate.removeprefix('gate')} failed: {why}", file=sys.stderr)
+                _warn(f"[psrw] Gate {gate.removeprefix('gate')} failed: {why}")
                 rc = rc or 1
         result = "pass" if rc == 0 else "fail"
         return rc
