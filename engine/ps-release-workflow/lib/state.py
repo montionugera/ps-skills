@@ -7,6 +7,7 @@ import fcntl
 import hashlib
 import json
 import tempfile
+import time
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -32,20 +33,31 @@ def _lock_path(target: Path) -> Path:
 
 
 @contextlib.contextmanager
-def file_lock(target: Path):
+def file_lock(target: Path, timeout: Optional[float] = None):
     """Exclusive cross-process lock keyed by `target`'s resolved path.
 
     The lockfile lives in the same temp dir as mutate_state's locks (never beside
     `target`), so it serializes a multi-step critical section (e.g. a git merge in
     the shared _release worktree) without leaving artifacts in the repo tree.
 
-    Never taken inside another process's gate slot: this wait has no timeout, and the
-    lock's holder may be waiting for that slot.
+    Never taken inside another process's gate slot: without `timeout` this wait is unbounded,
+    and the lock's holder may be waiting for that slot. With it, TimeoutError is raised.
     """
     forbid_repo_lock_inside_slot()
     lockpath = _lock_path(target)
     with open(lockpath, "a+") as fh:
-        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        if timeout is None:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        else:
+            deadline = time.monotonic() + timeout
+            while True:
+                try:
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError(f"lock on {target} not acquired within {timeout:.0f}s")
+                    time.sleep(min(1.0, timeout))
         try:
             yield
         finally:

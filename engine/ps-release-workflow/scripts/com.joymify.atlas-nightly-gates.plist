@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Template: copy to ~/Library/LaunchAgents/ and `launchctl bootstrap gui/$(id -u) <file>`. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.joymify.atlas-nightly-gates</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/zsh</string>
+    <string>-lc</string>
+    <string>mkdir -p "$HOME/.cache/psrw" &amp;&amp; (umask 077; touch "$HOME/.cache/psrw/atlas-nightly.log") &amp;&amp; chmod 600 "$HOME/.cache/psrw/atlas-nightly.log" &amp;&amp; exec python3 "$HOME/.claude/ps-release-workflow/scripts/atlas_nightly_runner.py" &gt;&gt; "$HOME/.cache/psrw/atlas-nightly.log" 2&gt;&amp;1</string>
+  </array>
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Hour</key>
+    <integer>3</integer>
+    <key>Minute</key>
+    <integer>30</integer>
+  </dict>
+</dict>
+</plist>

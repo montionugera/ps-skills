@@ -68,6 +68,20 @@ warning. Every row of the timing log records `weight` and `wait_s`; check real d
 is missing, promote refuses — it never silently skips. `--allow-missing-gate2`
 proceeds UNVERIFIED, for repos that never had one.
 
+**Skipped is not passed.** A check that applies but does not run prints `[gate-skip] <check> <reason>`
+at the start of a line. Gate 1 and Gate 2 output is streamed live and copied to
+`~/.cache/psrw/gate-logs/<repo>-<gate>-<start>.log`, and each timing row carries `skips`,
+`changed_files` and `tier` (`full` for Gate 2 or `PRECHECK_FULL=1`, else `scoped`). Gate 1 only
+records skips. Gate 2 fails on any skip even when the script exits 0, and also when its output
+cannot be counted: an unreadable or incomplete log (partial log is kept beside a `.incomplete`
+marker), a failed open/write/reader, or a background process that still holds the output pipe.
+
+**Nightly full run.** `scripts/atlas_nightly_runner.py` (`--dry-run` to preview) runs full precheck
+and integration on each Atlas repo's `_release` head under the `_release` lock, logs
+`gate="nightly"`, fails on any skip or when `_release` is dirty or moves, and records a
+`nightly-selector-hole` incident when code that passed a scoped Gate 1 fails. Schedule it with
+`scripts/com.joymify.atlas-nightly-gates.plist` (03:30).
+
 The stamped template leaves its slots empty. In a repo whose CI is the source of truth for
 its test commands, point the slot at one script that CI also calls (ps-skills does this with
 `scripts/ci.sh all`) so Gate 2 cannot drift from CI.
