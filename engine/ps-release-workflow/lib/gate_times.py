@@ -3,6 +3,7 @@
 Recording never fails a gate: a write error is a stderr warning. The one exception is
 `fail_on_skip` (Gate 2), where an output log that cannot be read fails closed.
 """
+import contextlib
 import json
 import os
 import queue
@@ -46,6 +47,27 @@ def _incomplete_marker(log: Path) -> Path:
     return log.with_name(log.name + ".incomplete")
 
 
+class _Capture:
+    """What run_teed put into one log during one timed() run. The verdict reads this, never the file's existence."""
+    __slots__ = ("commands", "complete", "written")
+
+    def __init__(self) -> None:
+        self.commands = 0  # run_teed calls that targeted the log
+        self.complete = 0  # ... of which every byte the gate wrote was read and reached the log
+        self.written = 0   # bytes appended to the log
+
+
+_captures: dict[Path, _Capture] = {}  # log -> capture, only while its timed() runs
+
+
+def _mark_incomplete(log: Path) -> None:
+    """Best-effort trace for whoever reads the log later; the in-process _Capture is the authority."""
+    try:
+        _incomplete_marker(log).touch(mode=0o600)
+    except OSError:
+        pass
+
+
 def _warn(message: str) -> None:
     """stderr, dropped rather than blocking when the terminal downstream is stalled."""
     try:
@@ -62,29 +84,39 @@ def run_teed(cmd: list[str], *, cwd: Path, env: dict, log: Path) -> int:
     A stream that could not be read to its end leaves a marker beside the log, so it is never
     counted as skip-free.
     """
+    cap = _captures.get(Path(log)) or _Capture()
+    cap.commands += 1
+    intact = True  # False for good once any byte of this command may be missing from the log
     sink = None
     try:
         log.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         sink = os.fdopen(os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "ab", buffering=0)
     except OSError as e:
         print(f"⚠️  gate output not logged ({e})", file=sys.stderr)
+        intact = False
+        _mark_incomplete(log)
     lock = threading.RLock()
     pending = {1: b"", 2: b""}
 
     def record(data: bytes) -> None:
-        nonlocal sink
+        nonlocal sink, intact
         with lock:
             if sink is None or sink.closed:
+                intact = False
                 return
             try:
                 view = memoryview(data)
                 while view:
-                    view = view[sink.write(view):]
+                    done = sink.write(view)
+                    cap.written += done
+                    view = view[done:]
             except OSError as e:
                 print(f"⚠️  gate output not logged ({e})", file=sys.stderr)
-                sink.close()
-                sink = None
-                log.unlink(missing_ok=True)  # a partial log must not count as skip-free
+                intact = False
+                sink, broken = None, sink
+                _mark_incomplete(log)
+                with contextlib.suppress(OSError):
+                    broken.close()
 
     live: queue.Queue = queue.Queue()
 
@@ -136,13 +168,9 @@ def run_teed(cmd: list[str], *, cwd: Path, env: dict, log: Path) -> int:
             t.join(max(0.0, deadline - time.monotonic()))
         if finished != {1, 2}:
             _warn("⚠️  gate output is incomplete: a reader failed or a leftover process holds the pipe")
-            try:
-                _incomplete_marker(log).touch(mode=0o600)
-            except OSError:
-                with lock:
-                    if sink is not None:
-                        sink.close()
-                    log.unlink(missing_ok=True)
+            with lock:
+                intact = False
+            _mark_incomplete(log)
         live.put(None)
         printer.join(_DRAIN_SECS)
         return rc
@@ -153,7 +181,9 @@ def run_teed(cmd: list[str], *, cwd: Path, env: dict, log: Path) -> int:
                 if tail:
                     record(tail + b"\n")
             if sink is not None:
-                sink.close()
+                sink.close()  # an error here propagates: the command is not counted complete
+            if intact and finished == {1, 2}:
+                cap.complete += 1
 
 
 def head_sha(tree: Path) -> str | None:
@@ -181,15 +211,20 @@ def changed_files(tree: Path, script: Path, *, env: dict, base: str | None = Non
     return None
 
 
-def _count_skips(log: Path) -> int | None:
-    if _incomplete_marker(log).exists():
+def _count_skips(log: Path, cap: _Capture) -> int | None:
+    """[gate-skip] lines in `log`; None unless every command teed into it was captured whole."""
+    if cap.commands == 0 or cap.complete != cap.commands or _incomplete_marker(log).exists():
         return None
     try:
-        text = _ANSI.sub(b"", log.read_bytes()).replace(b"\r", b"\n")  # colour or progress bars
-        return len(_SKIP_LINE.findall(text))
+        data = log.read_bytes()
     except OSError as e:
         _warn(f"⚠️  cannot count [gate-skip] lines ({e})")
         return None
+    if len(data) != cap.written:  # replaced, truncated or written by someone else since
+        _warn(f"⚠️  gate log holds {len(data)} bytes, {cap.written} were written")
+        return None
+    text = _ANSI.sub(b"", data).replace(b"\r", b"\n")  # colour or progress bars
+    return len(_SKIP_LINE.findall(text))
 
 
 def timed(gate: str, tree: Path, run, *, feature: str | None = None, extra: dict | None = None,
@@ -206,10 +241,13 @@ def timed(gate: str, tree: Path, run, *, feature: str | None = None, extra: dict
     if log_path is not None:
         full = os.environ.get("PRECHECK_FULL") == "1" or gate == "gate2"
         info.setdefault("tier", "full" if full else "scoped")
+    cap = _Capture()
+    if log_path is not None:
+        _captures[Path(log_path)] = cap
     try:
         rc = run()
         if log_path is not None:
-            skips = info["skips"] = _count_skips(log_path)
+            skips = info["skips"] = _count_skips(log_path, cap)
             if fail_on_skip and skips != 0:
                 why = "[gate-skip] lines could not be counted" if skips is None else \
                     f"{skips} [gate-skip] line(s) detected"
@@ -218,6 +256,8 @@ def timed(gate: str, tree: Path, run, *, feature: str | None = None, extra: dict
         result = "pass" if rc == 0 else "fail"
         return rc
     finally:
+        if log_path is not None:
+            _captures.pop(Path(log_path), None)
         duration = round(time.monotonic() - t0, 1)
         _append(gate, tree, feature, start, duration, result, info)
         if gate == "gate1" and result != "error":

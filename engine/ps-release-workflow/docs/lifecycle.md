@@ -73,8 +73,8 @@ at the start of a line. Gate 1 and Gate 2 output is streamed live and copied to
 `~/.cache/psrw/gate-logs/<repo>-<gate>-<start>.log`, and each timing row carries `skips`,
 `changed_files` and `tier` (`full` for Gate 2 or `PRECHECK_FULL=1`, else `scoped`). Gate 1 only
 records skips. Gate 2 fails on any skip even when the script exits 0, and also when its output
-cannot be counted: an unreadable log, a failed reader, or a background process that still holds
-the output pipe.
+cannot be counted: an unreadable or incomplete log (partial log is kept beside a `.incomplete`
+marker), a failed open/write/reader, or a background process that still holds the output pipe.
 
 **Nightly full run.** `scripts/atlas_nightly_runner.py` (`--dry-run` to preview) runs full precheck
 and integration on each Atlas repo's `_release` head under the `_release` lock, logs

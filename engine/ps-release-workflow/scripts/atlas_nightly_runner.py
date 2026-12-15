@@ -88,10 +88,8 @@ def run_repo(repo: Path, db: Path) -> bool:
         return True
     recorded = False
     head, stable = None, False
+    log = None
     try:
-        precheck, integ = resolve_hook(tree, "precheck"), resolve_hook(tree, "integration")
-        log = gate_times.gate_log_path(tree, "nightly")
-
         def run() -> int:
             nonlocal stable
             if head is None:
@@ -108,10 +106,17 @@ def run_repo(repo: Path, db: Path) -> bool:
             return rc
 
         # Same order as ship and promote: the _release lock first, then the gate slot.
+        # Nothing is read from _release before its lock is held, and hooks only from a clean HEAD:
+        # the hooks that run are then the ones committed at the SHA the row records.
         with file_lock(tree, timeout=LOCK_WAIT_SECS):
+            head = _clean_head(tree)
+            precheck = integ = None
+            if head is not None:
+                precheck, integ = resolve_hook(tree, "precheck"), resolve_hook(tree, "integration")
+            log = gate_times.gate_log_path(tree, "nightly")
             with gate_slot(f"nightly {repo.name}",
-                           meta={"repo": repo.name, "feature": "nightly", "gate": "nightly", "cmd": precheck.name}):
-                head = _clean_head(tree)
+                           meta={"repo": repo.name, "feature": "nightly", "gate": "nightly",
+                                 "cmd": precheck.name if precheck else "precheck"}):
                 recorded = True  # from here timed() writes the row, also when run() raises
                 rc = gate_times.timed("nightly", tree, run, feature="nightly", log_path=log,
                                       extra={"sha": head, "tier": "full"}, fail_on_skip=True)
