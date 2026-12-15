@@ -5,6 +5,7 @@ Recording never fails a gate: a write error is a stderr warning. The one excepti
 """
 import json
 import os
+import queue
 import re
 import subprocess
 import sys
@@ -66,16 +67,23 @@ def run_teed(cmd: list[str], *, cwd: Path, env: dict, log: Path) -> int:
                 sink = None
                 log.unlink(missing_ok=True)  # a partial log must not count as skip-free
 
+    live: queue.Queue = queue.Queue()
+
+    def forward() -> None:
+        broken = set()
+        while (item := live.get()) is not None:
+            fd, chunk = item
+            try:
+                view = memoryview(chunk)
+                while view and fd not in broken:
+                    view = view[os.write(fd, view):]
+            except OSError:
+                broken.add(fd)
+
+    # Reading never waits on the terminal, so a stalled one cannot keep lines out of the log.
     def pump(pipe, fd: int) -> None:
-        forward = True
         while chunk := os.read(pipe.fileno(), 65536):
-            if forward:
-                try:
-                    view = memoryview(chunk)
-                    while view:
-                        view = view[os.write(fd, view):]
-                except OSError:
-                    forward = False  # keep draining so the gate never blocks on a full pipe
+            live.put((fd, chunk))
             with lock:
                 head, sep, pending[fd] = (pending[fd] + chunk).rpartition(b"\n")
                 if sep:
@@ -88,7 +96,8 @@ def run_teed(cmd: list[str], *, cwd: Path, env: dict, log: Path) -> int:
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         pumps = [threading.Thread(target=pump, args=(pipe, fd), daemon=True)
                  for pipe, fd in ((proc.stdout, 1), (proc.stderr, 2))]
-        for t in pumps:
+        printer = threading.Thread(target=forward, daemon=True)
+        for t in (printer, *pumps):
             t.start()
         try:
             rc = proc.wait()
@@ -99,6 +108,8 @@ def run_teed(cmd: list[str], *, cwd: Path, env: dict, log: Path) -> int:
         deadline = time.monotonic() + _DRAIN_SECS
         for t in pumps:
             t.join(max(0.0, deadline - time.monotonic()))
+        live.put(None)
+        printer.join()
         return rc
     finally:
         with lock:

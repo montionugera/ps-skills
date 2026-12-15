@@ -5,6 +5,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -427,3 +428,31 @@ def test_gate2_still_sees_an_awkward_skip_line(tmp_path, monkeypatch, body):
     log = tmp_path / "out.log"
     run = lambda: gate_times.run_teed([str(sh)], cwd=tmp_path, env=dict(os.environ), log=log)
     assert gate_times.timed("gate2", tmp_path, run, log_path=log, fail_on_skip=True) == 1
+
+
+def test_a_stalled_terminal_does_not_hide_a_skip_line(tmp_path, monkeypatch):
+    monkeypatch.setattr(gate_times, "_DRAIN_SECS", 0.2)
+    sh = _script(tmp_path / "integration.sh",
+                 "head -c 300000 /dev/zero | tr '\\0' x\necho\necho '[gate-skip] last'")
+    log = tmp_path / "out.log"
+    read_end, write_end = os.pipe()
+    saved = os.dup(1)
+
+    def slow_reader():
+        time.sleep(1)
+        while os.read(read_end, 65536):
+            pass
+
+    reader = threading.Thread(target=slow_reader)
+    try:
+        os.dup2(write_end, 1)
+        reader.start()
+        run = lambda: gate_times.run_teed([str(sh)], cwd=tmp_path, env=dict(os.environ), log=log)
+        rc = gate_times.timed("gate2", tmp_path, run, log_path=log, fail_on_skip=True)
+    finally:
+        os.dup2(saved, 1)
+        os.close(saved)
+        os.close(write_end)
+        reader.join(5)
+        os.close(read_end)
+    assert rc == 1
