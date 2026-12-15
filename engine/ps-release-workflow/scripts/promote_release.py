@@ -639,9 +639,14 @@ def _promote_release(
                            on_timeout=lambda waited: gate_times.record_slot_timeout(
                                "gate2", gate2_root, feature=f"release/{version}", weight="heavy", wait_s=waited)):
                 wait_s = round(time.monotonic() - asked, 1)
+                env = apply_sccache_env()
+                extra = {"weight": "heavy", "wait_s": wait_s,
+                         "changed_files": gate_times.changed_files(gate2_root, integ, env=env)}
+                log = gate_times.gate_log_path(gate2_root, "gate2")
                 rc = gate_times.timed(
-                    "gate2", gate2_root, lambda: subprocess.run([str(integ)], cwd=gate2_root, env=apply_sccache_env()).returncode,
-                    feature=f"release/{version}", extra={"weight": "heavy", "wait_s": wait_s})
+                    "gate2", gate2_root,
+                    lambda: gate_times.run_teed([str(integ)], cwd=gate2_root, env=env, log=log),
+                    feature=f"release/{version}", extra=extra, log_path=log, fail_on_skip=True)
             if rc != 0:
                 raise Gate2FailedError(f"Gate 2 ({integ}) failed for release/{version}")
             gate2_ran = True

@@ -51,6 +51,7 @@ NON_VERBS = {
     "guard_check.py",                 # PreToolUse hook, absolute path in settings.json
     "release_git_guard.py",           # Bash PreToolUse hook, absolute path in settings.json
     "cleanup_legacy_worktrees.py",    # garbage collection — deferred to spec 1b
+    "atlas_nightly_runner.py",        # LaunchAgent entry point, run by path
 }
 
 HELP_FLAGS = {"-h", "--help"}

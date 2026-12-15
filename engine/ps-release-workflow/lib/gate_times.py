@@ -1,16 +1,25 @@
 """One JSON line per real gate run, so gate slots and gate scripts can be tuned from data.
 
-Recording never fails a gate: a write error is a stderr warning.
+Recording never fails a gate: a write error is a stderr warning. The one exception is
+`fail_on_skip` (Gate 2), where an output log that cannot be read fails closed.
 """
 import json
 import os
+import re
 import subprocess
 import sys
+import threading
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from lib.main_sync import cached_main_ref
 from lib.repo import RepoNotFoundError, find_repo_root
+
+_SKIP_LINE = re.compile(rb"^\[gate-skip\] ", re.MULTILINE)
+_ANSI = re.compile(rb"\x1b\[[0-9;?]*[ -/]*[@-~]")
+# A process the gate left running keeps the pipe open; do not wait on it for ever.
+_DRAIN_SECS = 5.0
 
 
 def log_path() -> Path:
@@ -25,18 +34,144 @@ def _repo_name(tree: Path) -> str:
         return Path(tree).name
 
 
-def timed(gate: str, tree: Path, run, *, feature: str | None = None, extra: dict | None = None) -> int:
-    """Run `run()` (returns an exit code), append its timing line, return the code."""
+def gate_log_path(tree: Path, gate: str) -> Path:
+    start = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    # shortcut: logs are never pruned; add a TTL sweep when the directory gets large.
+    return log_path().parent / "gate-logs" / f"{_repo_name(tree)}-{gate}-{start}.log"
+
+
+def run_teed(cmd: list[str], *, cwd: Path, env: dict, log: Path) -> int:
+    """subprocess.run(cmd).returncode, with stdout+stderr also appended to `log`."""
+    sink = None
+    try:
+        log.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        sink = os.fdopen(os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "ab", buffering=0)
+    except OSError as e:
+        print(f"⚠️  gate output not logged ({e})", file=sys.stderr)
+    lock = threading.RLock()
+    pending = {1: b"", 2: b""}
+
+    def record(data: bytes) -> None:
+        nonlocal sink
+        with lock:
+            if sink is None or sink.closed:
+                return
+            try:
+                view = memoryview(data)
+                while view:
+                    view = view[sink.write(view):]
+            except OSError as e:
+                print(f"⚠️  gate output not logged ({e})", file=sys.stderr)
+                sink.close()
+                sink = None
+                log.unlink(missing_ok=True)  # a partial log must not count as skip-free
+
+    def pump(pipe, fd: int) -> None:
+        forward = True
+        while chunk := os.read(pipe.fileno(), 65536):
+            if forward:
+                try:
+                    view = memoryview(chunk)
+                    while view:
+                        view = view[os.write(fd, view):]
+                except OSError:
+                    forward = False  # keep draining so the gate never blocks on a full pipe
+            with lock:
+                head, sep, pending[fd] = (pending[fd] + chunk).rpartition(b"\n")
+                if sep:
+                    record(head + sep)  # whole lines only, so the two streams cannot split one
+
+    sys.stdout.flush()
+    sys.stderr.flush()
+    try:
+        proc = subprocess.Popen(cmd, cwd=cwd, env={**env, "PYTHONUNBUFFERED": "1"},
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        pumps = [threading.Thread(target=pump, args=(pipe, fd), daemon=True)
+                 for pipe, fd in ((proc.stdout, 1), (proc.stderr, 2))]
+        for t in pumps:
+            t.start()
+        try:
+            rc = proc.wait()
+        except BaseException:
+            proc.kill()
+            proc.wait()
+            raise
+        deadline = time.monotonic() + _DRAIN_SECS
+        for t in pumps:
+            t.join(max(0.0, deadline - time.monotonic()))
+        return rc
+    finally:
+        with lock:
+            # Unterminated last lines, including those of a pipe a leftover process still holds.
+            for tail in pending.values():
+                if tail:
+                    record(tail + b"\n")
+            if sink is not None:
+                sink.close()
+
+
+def head_sha(tree: Path) -> str | None:
+    try:
+        return _git(tree, "rev-parse", "HEAD")
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def changed_files(tree: Path, script: Path, *, env: dict, base: str | None = None) -> int | None:
+    """Changed-path count from the gate script, else from git; None when neither can tell."""
+    try:
+        # Only ask a script that names the flag: others ignore it and run the whole gate.
+        source = script.read_text(encoding="utf-8", errors="replace").splitlines()
+        if any("--print-changed-paths" in line for line in source if not line.lstrip().startswith("#")):
+            cp = subprocess.run([str(script), "--print-changed-paths"], cwd=tree, env=env,
+                                capture_output=True, text=True, timeout=30)
+            if cp.returncode == 0:
+                return len([p for p in cp.stdout.splitlines() if p.strip()])
+        base = base or cached_main_ref(tree)
+        if base:
+            return len(_git(tree, "diff", "--name-only", f"{base}...HEAD").splitlines())
+    except (OSError, subprocess.SubprocessError, UnicodeDecodeError) as e:
+        print(f"⚠️  changed_files not recorded ({e})", file=sys.stderr)
+    return None
+
+
+def _count_skips(log: Path) -> int | None:
+    try:
+        text = _ANSI.sub(b"", log.read_bytes()).replace(b"\r", b"\n")  # colour or progress bars
+        return len(_SKIP_LINE.findall(text))
+    except OSError as e:
+        print(f"⚠️  cannot count [gate-skip] lines ({e})", file=sys.stderr)
+        return None
+
+
+def timed(gate: str, tree: Path, run, *, feature: str | None = None, extra: dict | None = None,
+          log_path: Path | None = None, fail_on_skip: bool = False) -> int:
+    """Run `run()` (returns an exit code), append its timing line, return the code.
+
+    With `log_path` (the file `run` tees into) the line also carries `skips` and `tier`;
+    `fail_on_skip` turns any skip, or an unreadable log, into a non-zero code.
+    """
     start = datetime.now(timezone.utc)
     t0 = time.monotonic()
     result = "error"
+    info = dict(extra or {})
+    if log_path is not None:
+        full = os.environ.get("PRECHECK_FULL") == "1" or gate == "gate2"
+        info.setdefault("tier", "full" if full else "scoped")
     try:
         rc = run()
+        if log_path is not None:
+            skips = info["skips"] = _count_skips(log_path)
+            if fail_on_skip and skips != 0:
+                why = "[gate-skip] lines could not be counted" if skips is None else \
+                    f"{skips} [gate-skip] line(s) detected"
+                print(f"[psrw] Gate {gate.removeprefix('gate')} failed: {why}", file=sys.stderr)
+                rc = rc or 1
         result = "pass" if rc == 0 else "fail"
         return rc
     finally:
         duration = round(time.monotonic() - t0, 1)
-        _append(gate, tree, feature, start, duration, result, extra)
+        _append(gate, tree, feature, start, duration, result, info)
         if gate == "gate1" and result != "error":
             _append_repo_timing(tree, start, duration, result == "pass")
 

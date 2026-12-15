@@ -17,7 +17,7 @@ Personal [Claude Code](https://claude.com/claude-code) skills (`ps-*`) — distr
 | **ps-release-workflow-ship** | Merge a finished feature into the in-progress release (Gate 1). |
 | **ps-release-workflow-sync-main** | Absorb commits from `main` (squash-merged hotfixes) into the in-progress release on demand (Gate 1). |
 | **ps-release-workflow-new-release** | Open a new release cycle and its `_release` worktree. |
-| **ps-release-workflow-promote** | Squash-merge a full release to main and deploy (Gate 2). |
+| **ps-release-workflow-promote** | Squash-merge a full release to main and deploy (Gate 2; fails on any `[gate-skip]` line). Nightly full gates for the Atlas repos: see [lifecycle.md](engine/ps-release-workflow/docs/lifecycle.md). |
 | **ps-release-workflow-guard** | The PreToolUse guard that blocks edits on `main` / foreign worktrees. |
 | **ps-release-workflow-cleanup-legacy** | Housekeeping for marker-less legacy worktrees. |
 | **ps-release-workflow-full-promote** | Whole release turnover in one shot: promote, babysit CI, merge, watch deploy, clean up, open the next release. |

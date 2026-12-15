@@ -1,8 +1,11 @@
 """Gate timing log (lib/gate_times.py) and the `psrw gate-times` verb."""
 import datetime as dt
 import json
+import os
+import sqlite3
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -327,3 +330,100 @@ def test_detached_head_precheck_unknown_branch_dedups(tmp_repo):
     (state / "gate-timing.jsonl").write_text(json.dumps(row) + "\n")
     assert gate_times.timed("gate1", tmp_repo, lambda: 0) == 0
     assert len(_repo_rows(tmp_repo)) == 1
+
+
+def _script(path: Path, body: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"#!/bin/sh\n{body}\n")
+    path.chmod(0o755)
+    return path
+
+
+TWO_SKIPS = "echo '[gate-skip] godot no-binary'; printf '[gate-skip] browser no-env' >&2"
+
+
+def test_gate1_records_skips_changed_files_tier_and_still_passes(_isolate_home, tmp_repo, capfd, monkeypatch):
+    from scripts import ship_current_work_to_release as ship
+    monkeypatch.delenv("PRECHECK_FULL", raising=False)
+    _script(tmp_repo / "scripts" / "precheck.sh",
+            f'[ "$1" = --print-changed-paths ] && {{ printf "a\\nb\\nc\\n"; exit 0; }}\n{TWO_SKIPS}')
+    assert ship._run_precheck(tmp_repo) == 0
+    (run,) = _lines(_isolate_home)
+    assert (run["result"], run["skips"], run["changed_files"], run["tier"]) == ("pass", 2, 3, "scoped")
+    out, err = capfd.readouterr()
+    assert "[gate-skip] godot" in out and "[gate-skip] browser" in err
+    (log,) = (_isolate_home / ".cache/psrw/gate-logs").glob(f"{tmp_repo.name}-gate1-*.log")
+    assert "[gate-skip] godot" in log.read_text() and "[gate-skip] browser" in log.read_text()
+
+
+@pytest.mark.parametrize("body,rc,result", [(TWO_SKIPS, 1, "fail"), (f"{TWO_SKIPS}; exit 7", 7, "fail"),
+                                            ("echo ' [gate-skip] indented'", 0, "pass")])
+def test_gate2_fails_on_any_skip_and_keeps_a_failing_code(_isolate_home, tmp_path, capfd, body, rc, result):
+    sh = _script(tmp_path / "integration.sh", body)
+    log = gate_times.gate_log_path(tmp_path, "gate2")
+    run = lambda: gate_times.run_teed([str(sh)], cwd=tmp_path, env=dict(os.environ), log=log)
+    assert gate_times.timed("gate2", tmp_path, run, log_path=log, fail_on_skip=True) == rc
+    (row,) = _lines(_isolate_home)
+    assert (row["result"], row["tier"], row["skips"]) == (result, "full", 0 if rc == 0 else 2)
+    assert ("Gate 2 failed: 2 [gate-skip] line(s) detected" in capfd.readouterr().err) == bool(rc)
+
+
+def test_gate2_fails_closed_when_the_log_cannot_be_read(tmp_path):
+    assert gate_times.timed("gate2", tmp_path, lambda: 0, log_path=tmp_path / "gone", fail_on_skip=True) == 1
+
+
+def test_a_background_child_holding_the_pipe_does_not_hang_the_gate(tmp_path, monkeypatch):
+    monkeypatch.setattr(gate_times, "_DRAIN_SECS", 0.2)
+    sh = _script(tmp_path / "g.sh", "sleep 3 &\nexit 4")
+    began = time.monotonic()
+    assert gate_times.run_teed([str(sh)], cwd=tmp_path, env=dict(os.environ), log=tmp_path / "l") == 4
+    assert time.monotonic() - began < 2
+
+
+@pytest.mark.parametrize("scoped_pass,incidents", [(True, 1), (False, 0)])
+def test_nightly_logs_and_records_a_selector_hole(_isolate_home, tmp_path, monkeypatch, scoped_pass, incidents):
+    from scripts import atlas_nightly_runner as nightly
+    repo = tmp_path / "atlas-map-forge"
+    tree = repo / ".claude/worktrees/_release"
+    monkeypatch.setattr(gate_times, "_repo_name", lambda _tree: "atlas-map-forge")
+    _script(tree / "scripts" / "precheck.sh", '[ "$PRECHECK_FULL" = 1 ] && [ "$1" = --no-install ] && exit 1\nexit 0')
+    _script(tree / "scripts" / "integration.sh", "exit 0")
+    git = lambda *a: subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", *a], cwd=tree,
+                                    check=True, capture_output=True, text=True).stdout.strip()
+    (tree / ".gitignore").write_text(".claude/state/\n")  # as in the real repos; Gate 1 writes there
+    git("init", "-q")
+    git("add", "-A")
+    git("commit", "-qm", "code")
+    if scoped_pass:
+        gate_times.timed("gate1", tree, lambda: 0, extra={"sha": git("rev-parse", "HEAD"), "tier": "scoped"})
+        (tree / ".release.json").write_text("{}")  # ship's bookkeeping commit after the gate
+        git("add", "-A")
+        git("commit", "-qm", "bookkeeping")
+    db = tmp_path / "agent.db"
+    with sqlite3.connect(db) as conn:
+        conn.execute("CREATE TABLE incidents (alert_key TEXT UNIQUE, source, service, severity, title, summary,"
+                     " owner_agent, status, recurrence_count, created_at, updated_at)")
+    assert nightly.run_repo(repo, db) is False
+    row = _lines(_isolate_home)[-1]
+    assert (row["gate"], row["result"], row["tier"]) == ("nightly", "fail", "full")
+    with sqlite3.connect(db) as conn:
+        rows = conn.execute("SELECT source, service FROM incidents").fetchall()
+    assert rows == [("nightly-selector-hole", "atlas-map-forge")] * incidents
+
+
+def test_nightly_dry_run_writes_nothing(_isolate_home, tmp_path, capsys):
+    from scripts import atlas_nightly_runner as nightly
+    assert nightly.main(["--dry-run", "--repos-root", str(tmp_path)]) == 0
+    assert capsys.readouterr().out.count("no _release worktree") == 3
+    assert not (_isolate_home / ".cache/psrw").exists()
+
+
+@pytest.mark.parametrize("body", ["sleep 3 &\nprintf '[gate-skip] last line, no newline'",
+                                  "printf '\\033[33m[gate-skip] coloured\\033[0m\\n'",
+                                  "printf 'building 99%%\\r[gate-skip] after progress\\n'"])
+def test_gate2_still_sees_an_awkward_skip_line(tmp_path, monkeypatch, body):
+    monkeypatch.setattr(gate_times, "_DRAIN_SECS", 0.2)
+    sh = _script(tmp_path / "integration.sh", body)
+    log = tmp_path / "out.log"
+    run = lambda: gate_times.run_teed([str(sh)], cwd=tmp_path, env=dict(os.environ), log=log)
+    assert gate_times.timed("gate2", tmp_path, run, log_path=log, fail_on_skip=True) == 1

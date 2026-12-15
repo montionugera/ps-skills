@@ -101,10 +101,13 @@ def _run_precheck(tree: Path, *, gate_base: str | None = None, feature: str | No
             if gate_base:
                 env["PSRW_GATE_BASE"] = gate_base
             env = apply_sccache_env(env)
+            extra = {"weight": weight, "wait_s": wait_s, "sha": gate_times.head_sha(tree),
+                     "changed_files": gate_times.changed_files(tree, precheck, env=env, base=gate_base)}
+            log = gate_times.gate_log_path(tree, "gate1")
             started = time.monotonic()
             rc = gate_times.timed(
-                "gate1", tree, lambda: subprocess.run([str(precheck)], cwd=tree, env=env).returncode,
-                feature=feature, extra={"weight": weight, "wait_s": wait_s})
+                "gate1", tree, lambda: gate_times.run_teed([str(precheck)], cwd=tree, env=env, log=log),
+                feature=feature, extra=extra, log_path=log)
             ran = time.monotonic() - started
             if weight == "light" and ran > LIGHT_WARN_SECS:
                 print(f"⚠️ light Gate 1 ran {ran:.0f}s (over {LIGHT_WARN_SECS:.0f}s): it no longer fits the light "
