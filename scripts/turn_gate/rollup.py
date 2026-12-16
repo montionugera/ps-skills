@@ -178,8 +178,13 @@ def load_labels(labels_path: Path | None) -> dict[tuple[str, str, str, int], dic
     return labels
 
 
-def query_codex_active_children_total(codex_state_db: Path | None) -> int | str:
-    """Count open, non-archived child threads belonging to non-archived Codex parent sessions, or 'N/A'."""
+def query_codex_active_children_total(
+    codex_state_db: Path | None,
+    *,
+    stale_after_seconds: float | None = core.DEFAULT_CHILD_STALE_SECONDS,
+    now_ts: float | None = None,
+) -> int | str:
+    """Count genuinely in-flight child threads of non-archived Codex parent sessions, or 'N/A'."""
     if codex_state_db is None:
         return "N/A"
     try:
@@ -187,9 +192,9 @@ def query_codex_active_children_total(codex_state_db: Path | None) -> int | str:
         if not path.is_file():
             return "N/A"
         with contextlib.closing(_open_sqlite_readonly(path)) as conn:
-            row = conn.execute(
+            rows = conn.execute(
                 """
-                SELECT COUNT(*)
+                SELECT child.rollout_path
                 FROM thread_spawn_edges e
                 JOIN threads child ON child.id = e.child_thread_id
                 JOIN threads parent ON parent.id = e.parent_thread_id
@@ -197,8 +202,16 @@ def query_codex_active_children_total(codex_state_db: Path | None) -> int | str:
                   AND COALESCE(child.archived, 0) = 0
                   AND COALESCE(parent.archived, 0) = 0
                 """
-            ).fetchone()
-            return int(row[0]) if row else 0
+            ).fetchall()
+        return sum(
+            1
+            for (rollout_path,) in rows
+            if core.is_codex_child_rollout_active(
+                rollout_path,
+                stale_after_seconds=stale_after_seconds,
+                now_ts=now_ts,
+            )
+        )
     except (sqlite3.Error, OSError, RuntimeError):
         return "N/A"
 

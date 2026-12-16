@@ -133,16 +133,33 @@ def test_dedup_zero_raw_text_and_unverifiable_compaction_stays_na(tmp_path: Path
     }
     # Duplicate the exact same (provider, session_id, turn_id, hook_pass) twice
     events_path = _write_jsonl(tmp_path / "events.jsonl", [event, dict(event)])
+    c1_rollout = _write_jsonl(
+        tmp_path / "c1.jsonl",
+        [{"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-1"}}],
+    )
+    c2_rollout = _write_jsonl(
+        tmp_path / "c2.jsonl",
+        [{"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-1"}}],
+    )
+    c3_done = _write_jsonl(
+        tmp_path / "c3-done.jsonl",
+        [
+            {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-1"}},
+            {"type": "event_msg", "payload": {"type": "task_complete", "turn_id": "t-1"}},
+        ],
+    )
     codex_db = _make_codex_db(
         tmp_path / "state_5.sqlite",
         threads=[
             ("sess-no-rollout", str(tmp_path / "missing-rollout.jsonl"), 0),
-            ("child-open", str(tmp_path / "c1.jsonl"), 0),
-            ("child-arch", str(tmp_path / "c2.jsonl"), 1),
+            ("child-open", str(c1_rollout), 0),
+            ("child-arch", str(c2_rollout), 1),
+            ("child-completed", str(c3_done), 0),
         ],
         edges=[
             ("sess-no-rollout", "child-open", "open"),
             ("sess-no-rollout", "child-arch", "open"),
+            ("sess-no-rollout", "child-completed", "open"),
         ],
     )
 
@@ -474,13 +491,21 @@ def test_compacted_without_turn_id_returns_na_never_zero(tmp_path: Path) -> None
 
 
 def test_unknown_provider_malformed_lines_archived_parents_and_distinct_fail_open_errors(tmp_path: Path) -> None:
+    c1_rollout = _write_jsonl(
+        tmp_path / "c1.jsonl",
+        [{"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-1"}}],
+    )
+    c2_rollout = _write_jsonl(
+        tmp_path / "c2.jsonl",
+        [{"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-1"}}],
+    )
     codex_db = _make_codex_db(
         tmp_path / "state_5.sqlite",
         threads=[
             ("parent-archived", str(tmp_path / "p1.jsonl"), 1),
-            ("child-of-archived", str(tmp_path / "c1.jsonl"), 0),
+            ("child-of-archived", str(c1_rollout), 0),
             ("parent-live", str(tmp_path / "p2.jsonl"), 0),
-            ("child-of-live", str(tmp_path / "c2.jsonl"), 0),
+            ("child-of-live", str(c2_rollout), 0),
         ],
         edges=[
             ("parent-archived", "child-of-archived", "open"),

@@ -12,6 +12,8 @@ import json
 import os
 import re
 import sqlite3
+import stat
+import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -20,6 +22,11 @@ from urllib.parse import quote
 
 DEFAULT_EVENTS_PATH = Path("~/.local/state/turn-gate-events.jsonl")
 DEFAULT_CODEX_STATE_DB = Path("~/.codex/state_5.sqlite")
+DEFAULT_CHILD_STALE_SECONDS = 3600.0
+_ROLLOUT_TAIL_CHUNK_BYTES = 65536
+_ROLLOUT_MAX_SCAN_BYTES = 8 * 1024 * 1024
+_CHILD_START_EVENTS = frozenset({"task_started"})
+_CHILD_TERMINAL_EVENTS = frozenset({"task_complete", "turn_aborted"})
 VALID_MODES = ("log_only", "enforce")
 
 ALLOWED_EVENT_KEYS = (
@@ -236,14 +243,101 @@ def _open_sqlite_readonly(db_path: Path, timeout: float = 1.0) -> sqlite3.Connec
     return sqlite3.connect(uri, uri=True, timeout=timeout)
 
 
+def is_codex_child_rollout_active(
+    rollout_path: str | Path | None,
+    *,
+    stale_after_seconds: float | None = DEFAULT_CHILD_STALE_SECONDS,
+    now_ts: float | None = None,
+) -> bool:
+    """Return True iff a child thread rollout has an in-flight turn.
+
+    Scans backwards in 64 KiB chunks for the latest `event_msg` lifecycle event:
+      - `task_complete` / `turn_aborted` -> inactive (False)
+      - `task_started` -> active (True)
+    Fails open (False) when the rollout path is missing, non-regular, empty,
+    unreadable, stale past `stale_after_seconds`, or lacks lifecycle events.
+    """
+    if rollout_path is None:
+        return False
+    if isinstance(rollout_path, str):
+        raw = rollout_path.strip()
+        if not raw:
+            return False
+        path = Path(raw).expanduser()
+    else:
+        path = rollout_path.expanduser()
+
+    try:
+        st = os.stat(path)
+    except OSError:
+        return False
+    if not stat.S_ISREG(st.st_mode) or st.st_size <= 0:
+        return False
+    if stale_after_seconds is not None:
+        now = time.time() if now_ts is None else now_ts
+        if (now - st.st_mtime) > stale_after_seconds:
+            return False
+
+    try:
+        with path.open("rb") as fh:
+            pos = st.st_size
+            scanned = 0
+            carry = b""
+            while pos > 0 and scanned < _ROLLOUT_MAX_SCAN_BYTES:
+                read_size = min(_ROLLOUT_TAIL_CHUNK_BYTES, pos, _ROLLOUT_MAX_SCAN_BYTES - scanned)
+                pos -= read_size
+                scanned += read_size
+                fh.seek(pos)
+                buf = fh.read(read_size) + carry
+                lines = buf.split(b"\n")
+                if pos > 0 and scanned < _ROLLOUT_MAX_SCAN_BYTES:
+                    carry = lines[0]
+                    complete_lines = lines[1:]
+                else:
+                    carry = b""
+                    complete_lines = lines
+                for raw_line in reversed(complete_lines):
+                    line = raw_line.strip()
+                    if not line or b"event_msg" not in line:
+                        continue
+                    if (
+                        b"task_complete" not in line
+                        and b"turn_aborted" not in line
+                        and b"task_started" not in line
+                    ):
+                        continue
+                    try:
+                        obj = json.loads(line.decode("utf-8", errors="replace"))
+                    except ValueError:
+                        continue
+                    if not isinstance(obj, dict) or obj.get("type") != "event_msg":
+                        continue
+                    payload = obj.get("payload")
+                    if not isinstance(payload, dict):
+                        continue
+                    ev_type = payload.get("type")
+                    if ev_type in _CHILD_TERMINAL_EVENTS:
+                        return False
+                    if ev_type in _CHILD_START_EVENTS:
+                        return True
+    except OSError:
+        return False
+    return False
+
+
 def query_active_session_children(
     db_path: Path,
     session_id: str | None,
+    *,
+    stale_after_seconds: float | None = DEFAULT_CHILD_STALE_SECONDS,
+    now_ts: float | None = None,
 ) -> tuple[int, str | None]:
-    """Count open, non-archived child threads belonging ONLY to `session_id`.
+    """Count genuinely in-flight child threads belonging ONLY to `session_id`.
 
-    Ignores archived children (threads.archived != 0), other sessions, and unbound rows.
-    Fails open on missing DB or SQLite error, returning (0, error_code).
+    Checks `thread_spawn_edges` (status='open') joined to non-archived `threads`,
+    then verifies each child's `rollout_path` still has an in-flight turn
+    (`task_started` without a subsequent `task_complete` or `turn_aborted`).
+    Fails open on missing DB, missing rollout, or SQLite error.
     """
     if not session_id:
         return 0, None
@@ -252,9 +346,9 @@ def query_active_session_children(
         if not path.is_file():
             return 0, "state_db_missing"
         with contextlib.closing(_open_sqlite_readonly(path)) as conn:
-            row = conn.execute(
+            rows = conn.execute(
                 """
-                SELECT COUNT(*)
+                SELECT t.rollout_path
                 FROM thread_spawn_edges e
                 JOIN threads t ON t.id = e.child_thread_id
                 WHERE e.parent_thread_id = ?
@@ -262,8 +356,17 @@ def query_active_session_children(
                   AND COALESCE(t.archived, 0) = 0
                 """,
                 (session_id,),
-            ).fetchone()
-            return (int(row[0]) if row else 0), None
+            ).fetchall()
+        active = sum(
+            1
+            for (rollout_path,) in rows
+            if is_codex_child_rollout_active(
+                rollout_path,
+                stale_after_seconds=stale_after_seconds,
+                now_ts=now_ts,
+            )
+        )
+        return active, None
     except (sqlite3.Error, OSError, RuntimeError):
         return 0, "state_db_error"
 

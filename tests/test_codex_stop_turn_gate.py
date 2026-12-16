@@ -3,9 +3,11 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import sqlite3
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -19,7 +21,23 @@ if str(REPO_ROOT / "scripts" / "turn_gate") not in sys.path:
 import core  # noqa: E402
 
 
-def _make_state_db(path: Path, threads: list[tuple[str, int, str, str]], edges: list[tuple[str, str, str]]) -> Path:
+def _write_child_rollout(path: Path, events: list[dict]) -> Path:
+    path.write_text(
+        "\n".join(json.dumps(ev) for ev in events) + ("\n" if events else ""),
+        encoding="utf-8",
+    )
+    return path
+
+
+def _make_state_db(
+    path: Path,
+    threads: list[tuple[str, int, str, str] | tuple[str, int, str, str, str]],
+    edges: list[tuple[str, str, str]],
+) -> Path:
+    normalized = [
+        (t[0], t[1], t[2], t[3], t[4] if len(t) > 4 else "")
+        for t in threads
+    ]
     with contextlib.closing(sqlite3.connect(path)) as conn:
         conn.execute(
             """
@@ -27,7 +45,8 @@ def _make_state_db(path: Path, threads: list[tuple[str, int, str, str]], edges: 
                 id TEXT PRIMARY KEY,
                 archived INTEGER NOT NULL DEFAULT 0,
                 model TEXT,
-                reasoning_effort TEXT
+                reasoning_effort TEXT,
+                rollout_path TEXT NOT NULL DEFAULT ''
             )
             """
         )
@@ -41,8 +60,8 @@ def _make_state_db(path: Path, threads: list[tuple[str, int, str, str]], edges: 
             """
         )
         conn.executemany(
-            "INSERT INTO threads (id, archived, model, reasoning_effort) VALUES (?, ?, ?, ?)",
-            threads,
+            "INSERT INTO threads (id, archived, model, reasoning_effort, rollout_path) VALUES (?, ?, ?, ?, ?)",
+            normalized,
         )
         conn.executemany(
             "INSERT INTO thread_spawn_edges (parent_thread_id, child_thread_id, status) VALUES (?, ?, ?)",
@@ -134,9 +153,16 @@ def test_announce_without_tool_log_only_and_enforce_without_continue_false(tmp_p
 
 
 def test_repeated_stop_hook_active_always_allows_even_in_enforce(tmp_path: Path) -> None:
+    child_rollout = _write_child_rollout(
+        tmp_path / "child-1.jsonl",
+        [{"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-child"}}],
+    )
     db = _make_state_db(
         tmp_path / "state_5.sqlite",
-        threads=[("sess-2", 0, "gpt-6.3-astra", "high"), ("child-1", 0, "gpt-6.3-astra", "high")],
+        threads=[
+            ("sess-2", 0, "gpt-6.3-astra", "high"),
+            ("child-1", 0, "gpt-6.3-astra", "high", str(child_rollout)),
+        ],
         edges=[("sess-2", "child-1", "open")],
     )
     events = tmp_path / "turn-gate-events.jsonl"
@@ -154,6 +180,7 @@ def test_repeated_stop_hook_active_always_allows_even_in_enforce(tmp_path: Path)
     assert rows[0]["would_block"] is False
     assert rows[0]["hook_pass"] == 2
     assert rows[0]["stop_hook_active"] is True
+    assert rows[0]["active_session_children"] == 1
     assert rows[0]["reason_code"] == "stop_hook_active"
 
 
@@ -198,22 +225,54 @@ def test_pattern_exemptions_and_optional_fix(
 def test_children_check_ignores_archived_and_other_session_but_catches_active_same_session(
     tmp_path: Path,
 ) -> None:
+    active_1 = _write_child_rollout(
+        tmp_path / "child-active-1.jsonl",
+        [{"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-1"}}],
+    )
+    active_2 = _write_child_rollout(
+        tmp_path / "child-active-2.jsonl",
+        [
+            {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-1"}},
+            {"type": "event_msg", "payload": {"type": "task_complete", "turn_id": "t-1"}},
+            {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-2"}},
+        ],
+    )
+    finished_rollout = _write_child_rollout(
+        tmp_path / "child-finished.jsonl",
+        [
+            {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-1"}},
+            {"type": "event_msg", "payload": {"type": "task_complete", "turn_id": "t-1"}},
+        ],
+    )
+    aborted_rollout = _write_child_rollout(
+        tmp_path / "child-aborted.jsonl",
+        [
+            {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-1"}},
+            {"type": "event_msg", "payload": {"type": "turn_aborted", "turn_id": "t-1"}},
+        ],
+    )
     db = _make_state_db(
         tmp_path / "state_5.sqlite",
         threads=[
             ("sess-a", 0, "gpt-6.3-astra", "high"),
             ("sess-b", 0, "gpt-6.3-astra", "high"),
-            ("child-archived", 1, "gpt-6.3-astra", "high"),
-            ("child-closed", 0, "gpt-6.3-astra", "high"),
-            ("child-other-sess", 0, "gpt-6.3-astra", "high"),
-            ("child-active", 0, "gpt-6.3-astra", "high"),
+            ("child-archived", 1, "gpt-6.3-astra", "high", str(active_1)),
+            ("child-closed", 0, "gpt-6.3-astra", "high", str(active_1)),
+            ("child-finished", 0, "gpt-6.3-astra", "high", str(finished_rollout)),
+            ("child-aborted", 0, "gpt-6.3-astra", "high", str(aborted_rollout)),
+            ("child-missing-rollout", 0, "gpt-6.3-astra", "high", str(tmp_path / "does-not-exist.jsonl")),
+            ("child-other-sess", 0, "gpt-6.3-astra", "high", str(active_1)),
+            ("child-active", 0, "gpt-6.3-astra", "high", str(active_2)),
         ],
         edges=[
-            # sess-a has ONLY archived, closed, and dangling (not in threads) children -> MUST allow
+            # sess-a has ONLY archived, closed, finished, aborted, missing, and dangling children -> MUST allow
             ("sess-a", "child-archived", "open"),
             ("sess-a", "child-closed", "closed"),
+            ("sess-a", "child-finished", "open"),
+            ("sess-a", "child-aborted", "open"),
+            ("sess-a", "child-missing-rollout", "open"),
             ("sess-a", "child-dangling", "open"),
-            # sess-b has 1 active non-archived child -> MUST flag
+            # sess-b has 2 genuinely in-flight non-archived children -> MUST flag
             ("sess-b", "child-other-sess", "open"),
             ("sess-b", "child-active", "open"),
         ],
@@ -272,6 +331,93 @@ def test_children_check_ignores_archived_and_other_session_but_catches_active_sa
     assert rows[1]["reason_code"] == "active_session_children"
     assert rows[2]["active_session_children"] == 2
     assert rows[2]["decision"] == "block"
+
+
+def test_child_rollout_lifecycle_edge_cases_and_tail_read_performance(tmp_path: Path) -> None:
+    # 1. Multi-turn: aborted t1 -> started t2 -> complete t2 => inactive
+    multi_done = _write_child_rollout(
+        tmp_path / "multi-done.jsonl",
+        [
+            {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t1"}},
+            {"type": "event_msg", "payload": {"type": "turn_aborted", "turn_id": "t1"}},
+            {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t2"}},
+            {"type": "event_msg", "payload": {"type": "task_complete", "turn_id": "t2"}},
+        ],
+    )
+    assert core.is_codex_child_rollout_active(multi_done) is False
+
+    # 2. Spoofed response_item containing literal "event_msg" and "task_started" after task_complete => inactive
+    spoofed = _write_child_rollout(
+        tmp_path / "spoofed.jsonl",
+        [
+            {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t1"}},
+            {"type": "event_msg", "payload": {"type": "task_complete", "turn_id": "t1"}},
+            {
+                "type": "response_item",
+                "payload": {
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{"type": "output_text", "text": '{"type":"event_msg","payload":{"type":"task_started"}}'}],
+                },
+            },
+        ],
+    )
+    assert core.is_codex_child_rollout_active(spoofed) is False
+
+    # 3. Empty, missing, directory, and no-lifecycle rollouts => fail-open False
+    empty = tmp_path / "empty.jsonl"
+    empty.write_text("", encoding="utf-8")
+    no_lifecycle = _write_child_rollout(
+        tmp_path / "no-lifecycle.jsonl",
+        [{"type": "turn_context", "payload": {"model": "gpt-6.3-astra", "effort": "high"}}],
+    )
+    assert core.is_codex_child_rollout_active(empty) is False
+    assert core.is_codex_child_rollout_active(tmp_path / "missing.jsonl") is False
+    assert core.is_codex_child_rollout_active(tmp_path) is False
+    assert core.is_codex_child_rollout_active(no_lifecycle) is False
+    assert core.is_codex_child_rollout_active("") is False
+    assert core.is_codex_child_rollout_active(None) is False
+
+    # 4. Stale in-flight rollout (crashed child untouched > stale_after_seconds) => False
+    stale = _write_child_rollout(
+        tmp_path / "stale.jsonl",
+        [{"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t1"}}],
+    )
+    old_ts = time.time() - 7200
+    os.utime(stale, (old_ts, old_ts))
+    assert core.is_codex_child_rollout_active(stale) is False
+    assert core.is_codex_child_rollout_active(stale, stale_after_seconds=None) is True
+
+    # 5. Chunk-boundary split (>70 KiB trailing data after task_started) => still active True
+    chunked = tmp_path / "chunked.jsonl"
+    pad_item = json.dumps({"type": "response_item", "payload": {"type": "message", "text": "x" * 2048}})
+    chunked.write_text(
+        json.dumps({"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-big"}})
+        + "\n"
+        + "\n".join([pad_item] * 40)
+        + "\n",
+        encoding="utf-8",
+    )
+    assert chunked.stat().st_size > 65536
+    assert core.is_codex_child_rollout_active(chunked) is True
+
+    # 6. Tail-read performance: 20 completed ~100 KiB child rollouts stay fast
+    threads: list[tuple[str, int, str, str, str]] = [("parent-perf", 0, "gpt-6.3-astra", "high", "")]
+    edges: list[tuple[str, str, str]] = []
+    bulk_body = "\n".join([pad_item] * 50)
+    tail_done = json.dumps({"type": "event_msg", "payload": {"type": "task_complete", "turn_id": "t1"}})
+    for i in range(20):
+        rp = tmp_path / f"perf-child-{i}.jsonl"
+        rp.write_text(bulk_body + "\n" + tail_done + "\n", encoding="utf-8")
+        threads.append((f"child-perf-{i}", 0, "gpt-6.3-astra", "high", str(rp)))
+        edges.append(("parent-perf", f"child-perf-{i}", "open"))
+    perf_db = _make_state_db(tmp_path / "perf.sqlite", threads=threads, edges=edges)
+    t0 = time.perf_counter()
+    count, err = core.query_active_session_children(perf_db, "parent-perf")
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    assert count == 0
+    assert err is None
+    assert elapsed_ms < 200.0, f"expected fast tail-read, took {elapsed_ms:.1f}ms"
 
 
 def test_aios_coexecution_preserves_aios_block_and_fails_open_on_adapter_error(tmp_path: Path) -> None:
@@ -457,9 +603,16 @@ def test_claude_stop_announce_gate_emits_unified_zero_raw_text_schema(tmp_path: 
 
 
 def test_r0_and_user_stop_exempt_even_with_active_children_and_innocent_prose_still_flagged(tmp_path: Path) -> None:
+    child_rollout = _write_child_rollout(
+        tmp_path / "child-live.jsonl",
+        [{"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-live"}}],
+    )
     db = _make_state_db(
         tmp_path / "state_5.sqlite",
-        threads=[("sess-r0", 0, "gpt-6.3-astra", "high"), ("child-live", 0, "gpt-6.3-astra", "high")],
+        threads=[
+            ("sess-r0", 0, "gpt-6.3-astra", "high"),
+            ("child-live", 0, "gpt-6.3-astra", "high", str(child_rollout)),
+        ],
         edges=[("sess-r0", "child-live", "open")],
     )
     events = tmp_path / "turn-gate-events.jsonl"
@@ -492,6 +645,7 @@ def test_r0_and_user_stop_exempt_even_with_active_children_and_innocent_prose_st
     )
     assert out2 == {}
     rows = _read_events(events)
+    assert rows[0]["active_session_children"] == 1
     assert rows[0]["would_block"] is False
     assert rows[0]["reason_code"] == "exempt_r0_or_stop"
     assert rows[1]["would_block"] is True
