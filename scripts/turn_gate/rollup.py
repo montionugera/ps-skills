@@ -196,7 +196,7 @@ def query_codex_active_children_total(
         with contextlib.closing(_open_sqlite_readonly(path)) as conn:
             rows = conn.execute(
                 """
-                SELECT child.rollout_path
+                SELECT typeof(child.rollout_path), CAST(child.rollout_path AS BLOB)
                 FROM thread_spawn_edges e
                 JOIN threads child ON child.id = e.child_thread_id
                 JOIN threads parent ON parent.id = e.parent_thread_id
@@ -209,7 +209,10 @@ def query_codex_active_children_total(
         return "N/A"
 
     active = 0
-    for (rollout_path,) in rows:
+    for col_type, raw_blob in rows:
+        rollout_path = core.decode_sqlite_text_path(col_type, raw_blob)
+        if rollout_path is None:
+            continue
         status = core.inspect_codex_child_rollout(
             rollout_path,
             stale_after_seconds=stale_after_seconds,
@@ -254,13 +257,16 @@ def _inspect_codex_compaction_records(
         with contextlib.closing(_open_sqlite_readonly(db_path)) as conn:
             placeholders = ",".join("?" for _ in session_ids)
             rows = conn.execute(
-                f"SELECT id, rollout_path FROM threads WHERE id IN ({placeholders})",
+                f"SELECT id, typeof(rollout_path), CAST(rollout_path AS BLOB) FROM threads WHERE id IN ({placeholders})",
                 session_ids,
             ).fetchall()
             for row in rows:
-                if row[0] and row[1]:
-                    rollout_paths[str(row[0])] = Path(str(row[1])).expanduser()
-    except sqlite3.Error:
+                sid_raw, col_type, raw_blob = row
+                decoded = core.decode_sqlite_text_path(col_type, raw_blob)
+                resolved = core.safe_resolve_rollout_path(decoded)
+                if sid_raw and resolved is not None:
+                    rollout_paths[str(sid_raw)] = resolved
+    except (sqlite3.Error, OSError, RuntimeError, ValueError, TypeError):
         return False, set(), "N/A"
 
     compaction_turns: set[tuple[str, str]] = set()
@@ -382,7 +388,9 @@ def _aggregate_provider(
     has_turn_events = len(events) > 0
     block_loop_count = _count_block_loops(events)
     aios_or_trust_error_count = sum(
-        1 for ev in events if ev["reason_code"] in ERROR_REASON_CODES
+        1
+        for ev in events
+        if ev["reason_code"] in ERROR_REASON_CODES or bool(ev.get("child_rollout_scan_incomplete"))
     )
 
     if not has_turn_events:

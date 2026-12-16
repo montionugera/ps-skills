@@ -626,6 +626,165 @@ def test_malformed_child_rows_isolated_from_healthy_siblings_in_cli(tmp_path: Pa
     assert payload["providers"]["codex"]["active_session_children_total"] == 1
 
 
+def test_dense_token_count_and_oversized_json_stay_under_50ms_and_isolate_invalid_sqlite_text(
+    tmp_path: Path,
+) -> None:
+    # 1. Dense 50,000 compact event_msg/token_count lines + healthy sibling -> < 50 ms
+    start_line = json.dumps({"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-dense"}})
+    tok_line = '{"type":"event_msg","payload":{"type":"token_count"}}'
+    dense_path = tmp_path / "dense-token-count.jsonl"
+    dense_path.write_text(start_line + "\n" + "\n".join([tok_line] * 50000) + "\n", encoding="utf-8")
+    healthy_path = _write_child_rollout(
+        tmp_path / "healthy-sib.jsonl",
+        [{"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-ok"}}],
+    )
+    db_dense = _make_state_db(
+        tmp_path / "dense.sqlite",
+        threads=[
+            ("p-dense", 0, "gpt-6.3-astra", "high"),
+            ("c-dense", 0, "gpt-6.3-astra", "high", str(dense_path)),
+            ("c-sib", 0, "gpt-6.3-astra", "high", str(healthy_path)),
+        ],
+        edges=[("p-dense", "c-dense", "open"), ("p-dense", "c-sib", "open")],
+    )
+    t0 = time.perf_counter()
+    cnt_dense, err_dense = core.query_active_session_children(db_dense, "p-dense")
+    ms_dense = (time.perf_counter() - t0) * 1000.0
+    assert cnt_dense == 2
+    assert err_dense is None
+    assert ms_dense < 50.0, f"dense token_count scan took {ms_dense:.1f}ms (budget <50ms)"
+
+    # 2. Single 4.2 MiB synthetic JSONL with 2.1M ints + escape token stays < 50 ms
+    huge_ints = tmp_path / "huge-ints.jsonl"
+    huge_ints.write_text(
+        start_line + '\n{"type":"event_msg","payload":{"type":"task_complet\\u0065","nums":['
+        + ",".join(["1"] * 1_200_000)
+        + "]}}\n",
+        encoding="utf-8",
+    )
+    db_ints = _make_state_db(
+        tmp_path / "ints.sqlite",
+        threads=[
+            ("p-ints", 0, "gpt-6.3-astra", "high"),
+            ("c-ints", 0, "gpt-6.3-astra", "high", str(huge_ints)),
+        ],
+        edges=[("p-ints", "c-ints", "open")],
+    )
+    t1 = time.perf_counter()
+    cnt_ints, err_ints = core.query_active_session_children(db_ints, "p-ints")
+    ms_ints = (time.perf_counter() - t1) * 1000.0
+    assert cnt_ints == 0
+    assert err_ints == "child_rollout_scan_incomplete"
+    assert ms_ints < 50.0, f"oversized JSON decode took {ms_ints:.1f}ms (budget <50ms)"
+
+    # 3. Invalid SQLite TEXT (CAST(X'FF' AS TEXT)) + child Stop event with ~invaliduser -> CLIs exit 0 & keep sibling
+    db_bad = tmp_path / "bad-text.sqlite"
+    with contextlib.closing(sqlite3.connect(db_bad)) as conn:
+        conn.execute(
+            """
+            CREATE TABLE threads (
+                id TEXT PRIMARY KEY,
+                archived INTEGER NOT NULL DEFAULT 0,
+                model TEXT,
+                reasoning_effort TEXT,
+                rollout_path
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE thread_spawn_edges (
+                parent_thread_id TEXT NOT NULL,
+                child_thread_id TEXT NOT NULL PRIMARY KEY,
+                status TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute("INSERT INTO threads VALUES ('p-bad', 0, 'gpt-6.3-astra', 'high', '')")
+        conn.execute("INSERT INTO threads VALUES ('c-ff', 0, 'gpt-6.3-astra', 'high', CAST(X'FF' AS TEXT))")
+        conn.execute(
+            "INSERT INTO threads VALUES ('c-badhome', 0, 'gpt-6.3-astra', 'high', '~invaliduser_716312000/x')"
+        )
+        conn.execute(
+            "INSERT INTO threads VALUES ('c-ok', 0, 'gpt-6.3-astra', 'high', ?)",
+            (str(healthy_path),),
+        )
+        conn.executemany(
+            "INSERT INTO thread_spawn_edges VALUES (?, ?, 'open')",
+            [("p-bad", "c-ff"), ("p-bad", "c-badhome"), ("p-bad", "c-ok")],
+        )
+        conn.commit()
+
+    events = tmp_path / "bad-text-events.jsonl"
+    # Parent Stop event + bad-home child's own Stop event
+    _run_codex_gate(
+        {"session_id": "p-bad", "turn_id": "t-p", "stop_hook_active": False, "last_assistant_message": "Done."},
+        state_db=db_bad,
+        events_path=events,
+        mode="log_only",
+    )
+    _run_codex_gate(
+        {"session_id": "c-badhome", "turn_id": "t-c", "stop_hook_active": False, "last_assistant_message": "Done."},
+        state_db=db_bad,
+        events_path=events,
+        mode="log_only",
+    )
+    rows = _read_events(events)
+    assert rows[0]["active_session_children"] == 1
+    assert rows[0]["reason_code"] == "active_session_children"
+    assert rows[0]["child_rollout_scan_incomplete"] is False
+
+    rollup_bin = REPO_ROOT / "bin" / "turn-gate-rollup"
+    proc = subprocess.run(
+        [str(rollup_bin), "--events", str(events), "--codex-state-db", str(db_bad), "--format", "json"],
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert proc.returncode == 0, proc.stderr
+    payload = json.loads(proc.stdout)
+    assert payload["providers"]["codex"]["active_session_children_total"] == 1
+    assert payload["providers"]["codex"]["compaction_source_proven"] is False
+
+    # 4. Mixed partial count (1 healthy active + 1 over-8MiB child) preserves primary reason + incomplete flag
+    over_8m = tmp_path / "over-8m-mixed.jsonl"
+    pad_2k = json.dumps({"type": "response_item", "payload": {"text": "z" * 1990}})
+    over_8m.write_text(start_line + "\n" + "\n".join([pad_2k] * 4200) + "\n", encoding="utf-8")
+    db_mixed = _make_state_db(
+        tmp_path / "mixed.sqlite",
+        threads=[
+            ("p-mix", 0, "gpt-6.3-astra", "high"),
+            ("c-ok", 0, "gpt-6.3-astra", "high", str(healthy_path)),
+            ("c-over", 0, "gpt-6.3-astra", "high", str(over_8m)),
+        ],
+        edges=[("p-mix", "c-ok", "open"), ("p-mix", "c-over", "open")],
+    )
+    events_mix = tmp_path / "mixed-events.jsonl"
+    _run_codex_gate(
+        {"session_id": "p-mix", "turn_id": "t-mix", "stop_hook_active": False, "last_assistant_message": "Done."},
+        state_db=db_mixed,
+        events_path=events_mix,
+        mode="log_only",
+    )
+    mix_rows = _read_events(events_mix)
+    assert len(mix_rows) == 1
+    assert mix_rows[0]["active_session_children"] == 1
+    assert mix_rows[0]["would_block"] is True
+    assert mix_rows[0]["reason_code"] == "active_session_children"
+    assert mix_rows[0]["child_rollout_scan_incomplete"] is True
+
+    proc_mix = subprocess.run(
+        [str(rollup_bin), "--events", str(events_mix), "--codex-state-db", str(db_mixed), "--format", "json"],
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert proc_mix.returncode == 0, proc_mix.stderr
+    mix_payload = json.loads(proc_mix.stdout)
+    assert mix_payload["providers"]["codex"]["active_session_children_total"] == "N/A"
+    assert mix_payload["providers"]["codex"]["aios_or_trust_error_count"] == 1
+
+
 def test_aios_coexecution_preserves_aios_block_and_fails_open_on_adapter_error(tmp_path: Path) -> None:
     """Verify co-execution contract with codex_local_stop.py and hooks.json slot ordering."""
     # 1. hooks.json append preserves index 0 (graft) and index 1 (codex_local_stop.py)
