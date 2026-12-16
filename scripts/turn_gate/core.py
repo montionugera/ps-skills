@@ -23,7 +23,9 @@ from urllib.parse import quote
 DEFAULT_EVENTS_PATH = Path("~/.local/state/turn-gate-events.jsonl")
 DEFAULT_CODEX_STATE_DB = Path("~/.codex/state_5.sqlite")
 DEFAULT_CHILD_STALE_SECONDS = 3600.0
-_ROLLOUT_TAIL_CHUNK_BYTES = 65536
+DEFAULT_CHILD_SCAN_BUDGET_SECONDS = 0.035
+_ROLLOUT_INITIAL_CHUNK_BYTES = 65536
+_ROLLOUT_MAX_CHUNK_BYTES = 1024 * 1024
 _ROLLOUT_MAX_SCAN_BYTES = 8 * 1024 * 1024
 _CHILD_START_EVENTS = frozenset({"task_started"})
 _CHILD_TERMINAL_EVENTS = frozenset({"task_complete", "turn_aborted"})
@@ -62,6 +64,7 @@ VALID_REASON_CODES = frozenset(
         "clean",
         "adapter_error_fail_open",
         "state_db_error_fail_open",
+        "child_rollout_scan_incomplete_fail_open",
         "aios_error",
         "trust_skip_error",
         "unknown",
@@ -243,86 +246,163 @@ def _open_sqlite_readonly(db_path: Path, timeout: float = 1.0) -> sqlite3.Connec
     return sqlite3.connect(uri, uri=True, timeout=timeout)
 
 
-def is_codex_child_rollout_active(
-    rollout_path: str | Path | None,
+def _classify_rollout_lifecycle_line(line: bytes) -> str | None:
+    """Return 'active', 'inactive', or None for a single complete JSONL record."""
+    if not line or not line.startswith(b"{"):
+        return None
+    if b"event_msg" not in line and b"\\u" not in line:
+        return None
+    try:
+        obj = json.loads(line.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+    if not isinstance(obj, dict) or obj.get("type") != "event_msg":
+        return None
+    payload = obj.get("payload")
+    if not isinstance(payload, dict):
+        return None
+    ev_type = payload.get("type")
+    if not isinstance(ev_type, str):
+        return None
+    if ev_type in _CHILD_TERMINAL_EVENTS:
+        return "inactive"
+    if ev_type in _CHILD_START_EVENTS:
+        return "active"
+    return None
+
+
+def inspect_codex_child_rollout(
+    rollout_path: Any,
     *,
     stale_after_seconds: float | None = DEFAULT_CHILD_STALE_SECONDS,
     now_ts: float | None = None,
-) -> bool:
-    """Return True iff a child thread rollout has an in-flight turn.
+    max_scan_bytes: int = _ROLLOUT_MAX_SCAN_BYTES,
+    deadline_monotonic: float | None = None,
+) -> str:
+    """Classify a child thread rollout as 'active', 'inactive', or 'unknown'.
 
-    Scans backwards in 64 KiB chunks for the latest `event_msg` lifecycle event:
-      - `task_complete` / `turn_aborted` -> inactive (False)
-      - `task_started` -> active (True)
-    Fails open (False) when the rollout path is missing, non-regular, empty,
-    unreadable, stale past `stale_after_seconds`, or lacks lifecycle events.
+    Scans backwards in adaptive chunks (64 KiB -> 1 MiB) using linear fragment
+    assembly for complete newline-delimited JSONL records:
+      - latest `event_msg` `task_complete` / `turn_aborted` -> 'inactive'
+      - latest `event_msg` `task_started` -> 'active'
+      - missing, malformed path, non-regular, empty, unreadable, stale past
+        `stale_after_seconds`, or full-file scan with no lifecycle event -> 'inactive'
+      - `max_scan_bytes` or `deadline_monotonic` reached before byte 0 without a
+        lifecycle event -> 'unknown' (never parses unverified clipped prefixes)
     """
     if rollout_path is None:
-        return False
-    if isinstance(rollout_path, str):
-        raw = rollout_path.strip()
-        if not raw:
-            return False
-        path = Path(raw).expanduser()
-    else:
-        path = rollout_path.expanduser()
-
+        return "inactive"
     try:
+        if isinstance(rollout_path, str):
+            raw = rollout_path.strip()
+            if not raw or "\x00" in raw:
+                return "inactive"
+            path = Path(raw).expanduser()
+        elif isinstance(rollout_path, Path):
+            if "\x00" in str(rollout_path):
+                return "inactive"
+            path = rollout_path.expanduser()
+        else:
+            return "inactive"
         st = os.stat(path)
-    except OSError:
-        return False
+    except (OSError, ValueError, RuntimeError, TypeError):
+        return "inactive"
+
     if not stat.S_ISREG(st.st_mode) or st.st_size <= 0:
-        return False
+        return "inactive"
     if stale_after_seconds is not None:
         now = time.time() if now_ts is None else now_ts
         if (now - st.st_mtime) > stale_after_seconds:
-            return False
+            return "inactive"
+
+    if max_scan_bytes <= 0:
+        return "unknown"
+    if deadline_monotonic is not None and time.monotonic() >= deadline_monotonic:
+        return "unknown"
 
     try:
         with path.open("rb") as fh:
             pos = st.st_size
             scanned = 0
-            carry = b""
-            while pos > 0 and scanned < _ROLLOUT_MAX_SCAN_BYTES:
-                read_size = min(_ROLLOUT_TAIL_CHUNK_BYTES, pos, _ROLLOUT_MAX_SCAN_BYTES - scanned)
+            chunk_size = _ROLLOUT_INITIAL_CHUNK_BYTES
+            carry_parts: list[bytes] = []
+            while pos > 0 and scanned < max_scan_bytes:
+                if deadline_monotonic is not None and time.monotonic() >= deadline_monotonic:
+                    return "unknown"
+                read_size = min(chunk_size, pos, max_scan_bytes - scanned)
                 pos -= read_size
                 scanned += read_size
                 fh.seek(pos)
-                buf = fh.read(read_size) + carry
-                lines = buf.split(b"\n")
-                if pos > 0 and scanned < _ROLLOUT_MAX_SCAN_BYTES:
-                    carry = lines[0]
-                    complete_lines = lines[1:]
+                chunk = fh.read(read_size)
+                if chunk_size < _ROLLOUT_MAX_CHUNK_BYTES:
+                    chunk_size = min(_ROLLOUT_MAX_CHUNK_BYTES, chunk_size * 4)
+
+                nl = chunk.rfind(b"\n")
+                if nl == -1:
+                    carry_parts.append(chunk)
+                    if pos == 0:
+                        full_line = b"".join(reversed(carry_parts)).strip()
+                        carry_parts.clear()
+                        verdict = _classify_rollout_lifecycle_line(full_line)
+                        if verdict is not None:
+                            return verdict
+                    continue
+
+                last_part = chunk[nl + 1 :]
+                if carry_parts:
+                    carry_parts.append(last_part)
+                    tail_line = b"".join(reversed(carry_parts)).strip()
+                    carry_parts.clear()
                 else:
-                    carry = b""
-                    complete_lines = lines
-                for raw_line in reversed(complete_lines):
-                    line = raw_line.strip()
-                    if not line or b"event_msg" not in line:
-                        continue
-                    if (
-                        b"task_complete" not in line
-                        and b"turn_aborted" not in line
-                        and b"task_started" not in line
-                    ):
-                        continue
-                    try:
-                        obj = json.loads(line.decode("utf-8", errors="replace"))
-                    except ValueError:
-                        continue
-                    if not isinstance(obj, dict) or obj.get("type") != "event_msg":
-                        continue
-                    payload = obj.get("payload")
-                    if not isinstance(payload, dict):
-                        continue
-                    ev_type = payload.get("type")
-                    if ev_type in _CHILD_TERMINAL_EVENTS:
-                        return False
-                    if ev_type in _CHILD_START_EVENTS:
-                        return True
-    except OSError:
-        return False
-    return False
+                    tail_line = last_part.strip()
+                if tail_line:
+                    verdict = _classify_rollout_lifecycle_line(tail_line)
+                    if verdict is not None:
+                        return verdict
+
+                first_nl = chunk.find(b"\n")
+                if first_nl < nl:
+                    mid = chunk[first_nl + 1 : nl]
+                    if b"event_msg" in mid or b"\\u" in mid:
+                        for raw_line in reversed(mid.split(b"\n")):
+                            verdict = _classify_rollout_lifecycle_line(raw_line.strip())
+                            if verdict is not None:
+                                return verdict
+
+                first_part = chunk[:first_nl]
+                if pos == 0:
+                    verdict = _classify_rollout_lifecycle_line(first_part.strip())
+                    if verdict is not None:
+                        return verdict
+                else:
+                    carry_parts.append(first_part)
+
+            if pos > 0:
+                return "unknown"
+    except (OSError, ValueError, RuntimeError, TypeError):
+        return "inactive"
+    return "inactive"
+
+
+def is_codex_child_rollout_active(
+    rollout_path: Any,
+    *,
+    stale_after_seconds: float | None = DEFAULT_CHILD_STALE_SECONDS,
+    now_ts: float | None = None,
+    max_scan_bytes: int = _ROLLOUT_MAX_SCAN_BYTES,
+    deadline_monotonic: float | None = None,
+) -> bool:
+    """Return True iff a child thread rollout has a verified in-flight turn."""
+    return (
+        inspect_codex_child_rollout(
+            rollout_path,
+            stale_after_seconds=stale_after_seconds,
+            now_ts=now_ts,
+            max_scan_bytes=max_scan_bytes,
+            deadline_monotonic=deadline_monotonic,
+        )
+        == "active"
+    )
 
 
 def query_active_session_children(
@@ -331,13 +411,16 @@ def query_active_session_children(
     *,
     stale_after_seconds: float | None = DEFAULT_CHILD_STALE_SECONDS,
     now_ts: float | None = None,
+    max_scan_bytes: int = _ROLLOUT_MAX_SCAN_BYTES,
+    budget_seconds: float | None = DEFAULT_CHILD_SCAN_BUDGET_SECONDS,
 ) -> tuple[int, str | None]:
     """Count genuinely in-flight child threads belonging ONLY to `session_id`.
 
     Checks `thread_spawn_edges` (status='open') joined to non-archived `threads`,
-    then verifies each child's `rollout_path` still has an in-flight turn
+    then inspects each child's `rollout_path` independently for an in-flight turn
     (`task_started` without a subsequent `task_complete` or `turn_aborted`).
-    Fails open on missing DB, missing rollout, or SQLite error.
+    Returns `(active_count, error_code)`, where `error_code` is
+    `'child_rollout_scan_incomplete'` if any child hit the scan cap or time budget.
     """
     if not session_id:
         return 0, None
@@ -357,18 +440,25 @@ def query_active_session_children(
                 """,
                 (session_id,),
             ).fetchall()
-        active = sum(
-            1
-            for (rollout_path,) in rows
-            if is_codex_child_rollout_active(
-                rollout_path,
-                stale_after_seconds=stale_after_seconds,
-                now_ts=now_ts,
-            )
-        )
-        return active, None
-    except (sqlite3.Error, OSError, RuntimeError):
+    except (sqlite3.Error, OSError, RuntimeError, ValueError, TypeError):
         return 0, "state_db_error"
+
+    deadline = (time.monotonic() + budget_seconds) if budget_seconds is not None else None
+    active = 0
+    unknown = 0
+    for (rollout_path,) in rows:
+        status = inspect_codex_child_rollout(
+            rollout_path,
+            stale_after_seconds=stale_after_seconds,
+            now_ts=now_ts,
+            max_scan_bytes=max_scan_bytes,
+            deadline_monotonic=deadline,
+        )
+        if status == "active":
+            active += 1
+        elif status == "unknown":
+            unknown += 1
+    return active, ("child_rollout_scan_incomplete" if unknown > 0 else None)
 
 
 def lookup_codex_thread_meta(

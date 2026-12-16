@@ -158,6 +158,8 @@ def evaluate_codex_hook_event(
     reason_code = evaluation.reason_code
     if db_err == "state_db_error" and not evaluation.would_block and not stop_hook_active:
         reason_code = "state_db_error_fail_open"
+    elif db_err == "child_rollout_scan_incomplete" and not evaluation.would_block and not stop_hook_active:
+        reason_code = "child_rollout_scan_incomplete_fail_open"
 
     effective_mode = mode if mode in core.VALID_MODES else "log_only"
     decision, stdout_payload = core.apply_mode(

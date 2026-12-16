@@ -34,6 +34,7 @@ ERROR_REASON_CODES = frozenset(
     {
         "adapter_error_fail_open",
         "state_db_error_fail_open",
+        "child_rollout_scan_incomplete_fail_open",
         "aios_error",
         "trust_skip_error",
     }
@@ -183,6 +184,7 @@ def query_codex_active_children_total(
     *,
     stale_after_seconds: float | None = core.DEFAULT_CHILD_STALE_SECONDS,
     now_ts: float | None = None,
+    max_scan_bytes: int = core._ROLLOUT_MAX_SCAN_BYTES,
 ) -> int | str:
     """Count genuinely in-flight child threads of non-archived Codex parent sessions, or 'N/A'."""
     if codex_state_db is None:
@@ -203,17 +205,23 @@ def query_codex_active_children_total(
                   AND COALESCE(parent.archived, 0) = 0
                 """
             ).fetchall()
-        return sum(
-            1
-            for (rollout_path,) in rows
-            if core.is_codex_child_rollout_active(
-                rollout_path,
-                stale_after_seconds=stale_after_seconds,
-                now_ts=now_ts,
-            )
-        )
-    except (sqlite3.Error, OSError, RuntimeError):
+    except (sqlite3.Error, OSError, RuntimeError, ValueError, TypeError):
         return "N/A"
+
+    active = 0
+    for (rollout_path,) in rows:
+        status = core.inspect_codex_child_rollout(
+            rollout_path,
+            stale_after_seconds=stale_after_seconds,
+            now_ts=now_ts,
+            max_scan_bytes=max_scan_bytes,
+            deadline_monotonic=None,
+        )
+        if status == "unknown":
+            return "N/A"
+        if status == "active":
+            active += 1
+    return active
 
 
 def _inspect_codex_compaction_records(

@@ -401,7 +401,7 @@ def test_child_rollout_lifecycle_edge_cases_and_tail_read_performance(tmp_path: 
     assert chunked.stat().st_size > 65536
     assert core.is_codex_child_rollout_active(chunked) is True
 
-    # 6. Tail-read performance: 20 completed ~100 KiB child rollouts stay fast
+    # 6. Tail-read performance: 20 completed ~100 KiB child rollouts stay strictly < 50 ms
     threads: list[tuple[str, int, str, str, str]] = [("parent-perf", 0, "gpt-6.3-astra", "high", "")]
     edges: list[tuple[str, str, str]] = []
     bulk_body = "\n".join([pad_item] * 50)
@@ -417,7 +417,213 @@ def test_child_rollout_lifecycle_edge_cases_and_tail_read_performance(tmp_path: 
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
     assert count == 0
     assert err is None
-    assert elapsed_ms < 200.0, f"expected fast tail-read, took {elapsed_ms:.1f}ms"
+    assert elapsed_ms < 50.0, f"expected <50ms tail-read on completed children, took {elapsed_ms:.1f}ms"
+
+
+def test_child_rollout_long_line_and_bulk_active_stay_under_50ms(tmp_path: Path) -> None:
+    # 1. Single 6 MiB response_item line after task_started -> active in < 50 ms (linear assembly)
+    start_line = json.dumps({"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-6m"}})
+    big_line = json.dumps({"type": "response_item", "payload": {"text": "a" * (6 * 1024 * 1024)}})
+    big_path = tmp_path / "active-6m-line.jsonl"
+    big_path.write_text(start_line + "\n" + big_line + "\n", encoding="utf-8")
+    db_big = _make_state_db(
+        tmp_path / "big.sqlite",
+        threads=[
+            ("p-big", 0, "gpt-6.3-astra", "high"),
+            ("c-big", 0, "gpt-6.3-astra", "high", str(big_path)),
+        ],
+        edges=[("p-big", "c-big", "open")],
+    )
+    t0 = time.perf_counter()
+    cnt, err = core.query_active_session_children(db_big, "p-big")
+    ms_big = (time.perf_counter() - t0) * 1000.0
+    assert cnt == 1
+    assert err is None
+    assert ms_big < 50.0, f"6 MiB single-line active scan took {ms_big:.1f}ms (budget <50ms)"
+
+    # 2. 20 disjoint active rollouts of 4 MiB each -> bounded total work (< 50 ms) with active > 0
+    pad_2k = json.dumps({"type": "response_item", "payload": {"text": "x" * 1990}})
+    body_4m = start_line + "\n" + "\n".join([pad_2k] * 2048) + "\n"
+    threads: list[tuple[str, int, str, str, str]] = [("p-bulk", 0, "gpt-6.3-astra", "high", "")]
+    edges: list[tuple[str, str, str]] = []
+    for i in range(20):
+        rp = tmp_path / f"active-4m-{i}.jsonl"
+        rp.write_text(body_4m, encoding="utf-8")
+        threads.append((f"c-bulk-{i}", 0, "gpt-6.3-astra", "high", str(rp)))
+        edges.append(("p-bulk", f"c-bulk-{i}", "open"))
+    db_bulk = _make_state_db(tmp_path / "bulk.sqlite", threads=threads, edges=edges)
+    t1 = time.perf_counter()
+    cnt_bulk, err_bulk = core.query_active_session_children(db_bulk, "p-bulk")
+    ms_bulk = (time.perf_counter() - t1) * 1000.0
+    assert cnt_bulk >= 1
+    assert ms_bulk < 50.0, f"20x4 MiB active scan took {ms_bulk:.1f}ms (budget <50ms)"
+    if cnt_bulk < 20:
+        assert err_bulk == "child_rollout_scan_incomplete"
+
+
+def test_child_rollout_scan_cap_boundary_escaped_terminal_and_clipped_prefix(tmp_path: Path) -> None:
+    # 1. Exact cap vs cap + 1 with task_started at byte 0
+    cap = 16384
+    start_bytes = (
+        json.dumps({"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-cap"}}) + "\n"
+    ).encode("utf-8")
+    pad_prefix = b'{"type":"response_item","payload":{"text":"'
+    pad_suffix = b'"}}\n'
+
+    exact_fill_len = cap - len(start_bytes) - len(pad_prefix) - len(pad_suffix)
+    assert exact_fill_len > 0
+    at_cap = tmp_path / "at-cap.jsonl"
+    at_cap.write_bytes(start_bytes + pad_prefix + (b"z" * exact_fill_len) + pad_suffix)
+    assert at_cap.stat().st_size == cap
+    assert core.inspect_codex_child_rollout(at_cap, max_scan_bytes=cap) == "active"
+
+    over_cap = tmp_path / "over-cap.jsonl"
+    over_cap.write_bytes(start_bytes + pad_prefix + (b"z" * (exact_fill_len + 1)) + pad_suffix)
+    assert over_cap.stat().st_size == cap + 1
+    assert core.inspect_codex_child_rollout(over_cap, max_scan_bytes=cap) == "unknown"
+
+    # Over cap WITH task_complete at tail -> still verified inactive immediately
+    over_cap_done = tmp_path / "over-cap-done.jsonl"
+    done_bytes = (
+        json.dumps({"type": "event_msg", "payload": {"type": "task_complete", "turn_id": "t-cap"}}) + "\n"
+    ).encode("utf-8")
+    over_cap_done.write_bytes(start_bytes + pad_prefix + (b"z" * (exact_fill_len + 1)) + pad_suffix + done_bytes)
+    assert over_cap_done.stat().st_size > cap
+    assert core.inspect_codex_child_rollout(over_cap_done, max_scan_bytes=cap) == "inactive"
+
+    # Hook surfaces explicit child_rollout_scan_incomplete_fail_open instead of silent clean
+    db_cap = _make_state_db(
+        tmp_path / "cap.sqlite",
+        threads=[("p-cap", 0, "gpt-6.3-astra", "high"), ("c-cap", 0, "gpt-6.3-astra", "high", str(over_cap))],
+        edges=[("p-cap", "c-cap", "open")],
+    )
+    cnt_cap, err_cap = core.query_active_session_children(db_cap, "p-cap", max_scan_bytes=cap)
+    assert cnt_cap == 0
+    assert err_cap == "child_rollout_scan_incomplete"
+
+    # 2. Clipped prefix at exact scan boundary: junk{"type":"event_msg","payload":{"type":"task_started"}}
+    malformed_line = b'junk{"type":"event_msg","payload":{"type":"task_started","turn_id":"t-bad"}}\n'
+    clipped = tmp_path / "clipped.jsonl"
+    clipped.write_bytes(malformed_line)
+    # Full scan (pos==0) sees leading "junk" -> inactive
+    assert core.inspect_codex_child_rollout(clipped, max_scan_bytes=len(malformed_line)) == "inactive"
+    # Scan cap landing right between "junk" and "{" -> MUST NOT parse clipped suffix as active
+    suffix_len = len(malformed_line) - 4
+    assert core.inspect_codex_child_rollout(clipped, max_scan_bytes=suffix_len) == "unknown"
+
+    # 3. JSON Unicode-escaped terminal event (task_complet\u0065) closes active start
+    escaped_done = tmp_path / "escaped-done.jsonl"
+    escaped_done.write_text(
+        '{"type":"event_msg","payload":{"type":"task_started","turn_id":"t1"}}\n'
+        '{"type":"event_msg","payload":{"type":"task_complet\\u0065","turn_id":"t1"}}\n',
+        encoding="utf-8",
+    )
+    assert core.inspect_codex_child_rollout(escaped_done) == "inactive"
+
+    # 4. Strict UTF-8 rejects invalid byte sequences in lifecycle line
+    bad_utf8 = tmp_path / "bad-utf8.jsonl"
+    bad_utf8.write_bytes(b'{"type":"event_msg","payload":{"type":"task_started","note":"\xff\xfe"}}\n')
+    assert core.inspect_codex_child_rollout(bad_utf8) == "inactive"
+
+
+def test_malformed_child_rows_isolated_from_healthy_siblings_in_cli(tmp_path: Path) -> None:
+    healthy = _write_child_rollout(
+        tmp_path / "healthy.jsonl",
+        [{"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-ok"}}],
+    )
+    bad_list_type = _write_child_rollout(
+        tmp_path / "bad-list.jsonl",
+        [{"type": "event_msg", "payload": {"type": ["task_started"]}}],
+    )
+    bad_dict_type = _write_child_rollout(
+        tmp_path / "bad-dict.jsonl",
+        [{"type": "event_msg", "payload": {"type": {"task_complete": True}}}],
+    )
+    db_path = tmp_path / "malformed.sqlite"
+    with contextlib.closing(sqlite3.connect(db_path)) as conn:
+        conn.execute(
+            """
+            CREATE TABLE threads (
+                id TEXT PRIMARY KEY,
+                archived INTEGER NOT NULL DEFAULT 0,
+                model TEXT,
+                reasoning_effort TEXT,
+                rollout_path
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE thread_spawn_edges (
+                parent_thread_id TEXT NOT NULL,
+                child_thread_id TEXT NOT NULL PRIMARY KEY,
+                status TEXT NOT NULL
+            )
+            """
+        )
+        conn.executemany(
+            "INSERT INTO threads (id, archived, model, reasoning_effort, rollout_path) VALUES (?, ?, ?, ?, ?)",
+            [
+                ("p-iso", 0, "gpt-6.3-astra", "high", ""),
+                ("c-list", 0, "gpt-6.3-astra", "high", str(bad_list_type)),
+                ("c-dict", 0, "gpt-6.3-astra", "high", str(bad_dict_type)),
+                ("c-nul", 0, "gpt-6.3-astra", "high", "/tmp/bad\x00path.jsonl"),
+                ("c-blob", 0, "gpt-6.3-astra", "high", b"/tmp/blob-path.jsonl"),
+                ("c-badhome", 0, "gpt-6.3-astra", "high", "~nonexistent_codex_user_xyz_999/r.jsonl"),
+                ("c-healthy", 0, "gpt-6.3-astra", "high", str(healthy)),
+            ],
+        )
+        conn.executemany(
+            "INSERT INTO thread_spawn_edges (parent_thread_id, child_thread_id, status) VALUES (?, ?, ?)",
+            [
+                ("p-iso", "c-list", "open"),
+                ("p-iso", "c-dict", "open"),
+                ("p-iso", "c-nul", "open"),
+                ("p-iso", "c-blob", "open"),
+                ("p-iso", "c-badhome", "open"),
+                ("p-iso", "c-healthy", "open"),
+            ],
+        )
+        conn.commit()
+
+    events = tmp_path / "events.jsonl"
+    _, out = _run_codex_gate(
+        {
+            "session_id": "p-iso",
+            "turn_id": "t-iso",
+            "stop_hook_active": False,
+            "last_assistant_message": "Finished all checks.",
+        },
+        state_db=db_path,
+        events_path=events,
+        mode="log_only",
+    )
+    assert out == {}
+    rows = _read_events(events)
+    assert len(rows) == 1
+    assert rows[0]["active_session_children"] == 1
+    assert rows[0]["would_block"] is True
+    assert rows[0]["reason_code"] == "active_session_children"
+
+    # Rollup CLI also exits 0 and preserves the healthy sibling count (1)
+    rollup_bin = REPO_ROOT / "bin" / "turn-gate-rollup"
+    proc = subprocess.run(
+        [
+            str(rollup_bin),
+            "--events",
+            str(events),
+            "--codex-state-db",
+            str(db_path),
+            "--format",
+            "json",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert proc.returncode == 0, proc.stderr
+    payload = json.loads(proc.stdout)
+    assert payload["providers"]["codex"]["active_session_children_total"] == 1
 
 
 def test_aios_coexecution_preserves_aios_block_and_fails_open_on_adapter_error(tmp_path: Path) -> None:
