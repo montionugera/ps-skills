@@ -34,6 +34,7 @@ ERROR_REASON_CODES = frozenset(
     {
         "adapter_error_fail_open",
         "state_db_error_fail_open",
+        "child_rollout_scan_incomplete_fail_open",
         "aios_error",
         "trust_skip_error",
     }
@@ -178,8 +179,14 @@ def load_labels(labels_path: Path | None) -> dict[tuple[str, str, str, int], dic
     return labels
 
 
-def query_codex_active_children_total(codex_state_db: Path | None) -> int | str:
-    """Count open, non-archived child threads belonging to non-archived Codex parent sessions, or 'N/A'."""
+def query_codex_active_children_total(
+    codex_state_db: Path | None,
+    *,
+    stale_after_seconds: float | None = core.DEFAULT_CHILD_STALE_SECONDS,
+    now_ts: float | None = None,
+    max_scan_bytes: int = core._ROLLOUT_MAX_SCAN_BYTES,
+) -> int | str:
+    """Count genuinely in-flight child threads of non-archived Codex parent sessions, or 'N/A'."""
     if codex_state_db is None:
         return "N/A"
     try:
@@ -187,9 +194,10 @@ def query_codex_active_children_total(codex_state_db: Path | None) -> int | str:
         if not path.is_file():
             return "N/A"
         with contextlib.closing(_open_sqlite_readonly(path)) as conn:
-            row = conn.execute(
+            conn.text_factory = bytes
+            rows = conn.execute(
                 """
-                SELECT COUNT(*)
+                SELECT typeof(child.rollout_path), child.rollout_path
                 FROM thread_spawn_edges e
                 JOIN threads child ON child.id = e.child_thread_id
                 JOIN threads parent ON parent.id = e.parent_thread_id
@@ -197,10 +205,27 @@ def query_codex_active_children_total(codex_state_db: Path | None) -> int | str:
                   AND COALESCE(child.archived, 0) = 0
                   AND COALESCE(parent.archived, 0) = 0
                 """
-            ).fetchone()
-            return int(row[0]) if row else 0
-    except (sqlite3.Error, OSError, RuntimeError):
+            ).fetchall()
+    except (sqlite3.Error, OSError, RuntimeError, ValueError, TypeError):
         return "N/A"
+
+    active = 0
+    for col_type, raw_blob in rows:
+        rollout_path = core.decode_sqlite_text_path(col_type, raw_blob)
+        if rollout_path is None:
+            continue
+        status = core.inspect_codex_child_rollout(
+            rollout_path,
+            stale_after_seconds=stale_after_seconds,
+            now_ts=now_ts,
+            max_scan_bytes=max_scan_bytes,
+            deadline_monotonic=None,
+        )
+        if status == "unknown":
+            return "N/A"
+        if status == "active":
+            active += 1
+    return active
 
 
 def _inspect_codex_compaction_records(
@@ -231,34 +256,43 @@ def _inspect_codex_compaction_records(
     rollout_paths: dict[str, Path] = {}
     try:
         with contextlib.closing(_open_sqlite_readonly(db_path)) as conn:
+            conn.text_factory = bytes
             placeholders = ",".join("?" for _ in session_ids)
             rows = conn.execute(
-                f"SELECT id, rollout_path FROM threads WHERE id IN ({placeholders})",
+                f"SELECT id, typeof(rollout_path), rollout_path FROM threads WHERE id IN ({placeholders})",
                 session_ids,
             ).fetchall()
             for row in rows:
-                if row[0] and row[1]:
-                    rollout_paths[str(row[0])] = Path(str(row[1])).expanduser()
-    except sqlite3.Error:
+                sid_raw, col_type, raw_blob = row
+                sid_str = sid_raw.decode("utf-8", errors="ignore") if isinstance(sid_raw, bytes) else str(sid_raw or "")
+                decoded = core.decode_sqlite_text_path(col_type, raw_blob)
+                resolved = core.safe_resolve_rollout_path(decoded)
+                if sid_str and resolved is not None:
+                    rollout_paths[sid_str] = resolved
+    except (sqlite3.Error, OSError, RuntimeError, ValueError, TypeError):
         return False, set(), "N/A"
 
     compaction_turns: set[tuple[str, str]] = set()
     for sid, expected_turns in evaluated_turns_by_session.items():
         rpath = rollout_paths.get(sid)
-        if rpath is None or not rpath.is_file():
+        if rpath is None:
             return False, set(), "N/A"
 
         verified_turn_ids: set[str] = set()
         saw_turn_schema = False
         try:
-            with rpath.open("r", encoding="utf-8", errors="replace") as fh:
-                for line in fh:
-                    if not line.strip():
+            if not rpath.is_file():
+                return False, set(), "N/A"
+            with rpath.open("rb") as fh:
+                for raw_line in fh:
+                    stripped = raw_line.strip()
+                    if not stripped:
                         continue
                     try:
-                        obj = json.loads(line)
-                    except json.JSONDecodeError:
-                        continue
+                        obj = json.loads(stripped.decode("utf-8"), parse_int=lambda s: int(s) if len(s) <= 64 else s)
+                    except (UnicodeDecodeError, ValueError, RecursionError):
+                        # Any undecodable record could conceal a compaction marker for an evaluated turn.
+                        return False, set(), "N/A"
                     if not isinstance(obj, dict):
                         continue
                     top_type = str(obj.get("type") or "").lower()
@@ -361,7 +395,9 @@ def _aggregate_provider(
     has_turn_events = len(events) > 0
     block_loop_count = _count_block_loops(events)
     aios_or_trust_error_count = sum(
-        1 for ev in events if ev["reason_code"] in ERROR_REASON_CODES
+        1
+        for ev in events
+        if ev["reason_code"] in ERROR_REASON_CODES or bool(ev.get("child_rollout_scan_incomplete"))
     )
 
     if not has_turn_events:

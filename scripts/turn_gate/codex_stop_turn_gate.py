@@ -46,10 +46,8 @@ def _read_codex_rollout_context(
     turn_id: str | None,
 ) -> tuple[str | None, str | None, str | None]:
     """Read (last_assistant_message, model, effort) from Codex rollout JSONL in memory only."""
-    if not transcript_path:
-        return None, None, None
-    path = Path(transcript_path).expanduser()
-    if not path.is_file():
+    path = core.safe_resolve_rollout_path(transcript_path)
+    if path is None:
         return None, None, None
 
     last_message: str | None = None
@@ -57,47 +55,58 @@ def _read_codex_rollout_context(
     effort: str | None = None
     in_turn = not bool(turn_id)
 
-    with path.open("r", encoding="utf-8", errors="replace") as fh:
-        for line in fh:
-            if not line.strip():
-                continue
-            try:
-                obj = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if not isinstance(obj, dict):
-                continue
-            kind = obj.get("type")
-            payload = obj.get("payload")
-            if not isinstance(payload, dict):
-                continue
-
-            if kind == "turn_context":
-                if payload.get("model"):
-                    model = str(payload["model"])
-                if payload.get("effort"):
-                    effort = str(payload["effort"])
-                continue
-
-            if kind == "event_msg":
-                ev_type = payload.get("type")
-                ev_turn = payload.get("turn_id")
-                if turn_id and ev_turn:
-                    in_turn = ev_turn == turn_id
-                if ev_type == "task_complete" and (not turn_id or ev_turn == turn_id):
-                    msg = payload.get("last_agent_message")
-                    if isinstance(msg, str) and msg.strip():
-                        last_message = msg
-                continue
-
-            if kind == "response_item" and payload.get("type") == "message":
-                item_turn = payload.get("turn_id")
-                if turn_id and item_turn and item_turn != turn_id:
+    try:
+        if not path.is_file():
+            return None, None, None
+        with path.open("r", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if not line.strip():
                     continue
-                if in_turn and payload.get("role") == "assistant":
-                    text = _extract_content_text(payload.get("content"))
-                    if text.strip():
-                        last_message = text
+                try:
+                    obj = json.loads(line, parse_int=lambda s: int(s) if len(s) <= 64 else s)
+                except (ValueError, RecursionError):
+                    continue
+                if not isinstance(obj, dict):
+                    continue
+                kind = obj.get("type")
+                payload = obj.get("payload")
+                if not isinstance(payload, dict):
+                    continue
+
+                if kind == "turn_context":
+                    if payload.get("model"):
+                        model = str(payload["model"])
+                    if payload.get("effort"):
+                        effort = str(payload["effort"])
+                    continue
+
+                if kind == "event_msg":
+                    ev_type = payload.get("type")
+                    raw_ev_turn = payload.get("turn_id")
+                    has_ev_turn = raw_ev_turn is not None and raw_ev_turn != ""
+                    ev_turn_matches = isinstance(raw_ev_turn, str) and raw_ev_turn == turn_id
+                    if turn_id and has_ev_turn:
+                        in_turn = ev_turn_matches
+                    if ev_type == "task_complete" and (
+                        not turn_id or (ev_turn_matches if has_ev_turn else in_turn)
+                    ):
+                        msg = payload.get("last_agent_message")
+                        if isinstance(msg, str) and msg.strip():
+                            last_message = msg
+                    continue
+
+                if kind == "response_item" and payload.get("type") == "message":
+                    raw_item_turn = payload.get("turn_id")
+                    has_item_turn = raw_item_turn is not None and raw_item_turn != ""
+                    if turn_id and has_item_turn:
+                        if not (isinstance(raw_item_turn, str) and raw_item_turn == turn_id):
+                            continue
+                    if in_turn and payload.get("role") == "assistant":
+                        text = _extract_content_text(payload.get("content"))
+                        if text.strip():
+                            last_message = text
+    except (OSError, ValueError, RuntimeError, RecursionError):
+        return last_message, model, effort
 
     return last_message, model, effort
 
@@ -155,9 +164,12 @@ def evaluate_codex_hook_event(
         has_pending_background=False,
     )
 
+    scan_incomplete = db_err == "child_rollout_scan_incomplete"
     reason_code = evaluation.reason_code
     if db_err == "state_db_error" and not evaluation.would_block and not stop_hook_active:
         reason_code = "state_db_error_fail_open"
+    elif scan_incomplete and not evaluation.would_block and not stop_hook_active:
+        reason_code = "child_rollout_scan_incomplete_fail_open"
 
     effective_mode = mode if mode in core.VALID_MODES else "log_only"
     decision, stdout_payload = core.apply_mode(
@@ -180,6 +192,7 @@ def evaluate_codex_hook_event(
         would_block=evaluation.would_block,
         reason_code=reason_code,
         active_session_children=active_children,
+        child_rollout_scan_incomplete=scan_incomplete,
         stop_hook_active=stop_hook_active,
     )
     if events_path is not None:
