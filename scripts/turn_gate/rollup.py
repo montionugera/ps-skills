@@ -289,7 +289,7 @@ def _inspect_codex_compaction_records(
                     if not stripped:
                         continue
                     try:
-                        obj = json.loads(stripped.decode("utf-8"), parse_int=lambda _s: None)
+                        obj = json.loads(stripped.decode("utf-8"), parse_int=lambda s: int(s) if len(s) <= 64 else s)
                     except (UnicodeDecodeError, ValueError, RecursionError):
                         # Any undecodable record could conceal a compaction marker for an evaluated turn.
                         return False, set(), "N/A"

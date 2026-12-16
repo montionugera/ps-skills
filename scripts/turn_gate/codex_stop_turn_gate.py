@@ -63,7 +63,7 @@ def _read_codex_rollout_context(
                 if not line.strip():
                     continue
                 try:
-                    obj = json.loads(line, parse_int=lambda _s: None)
+                    obj = json.loads(line, parse_int=lambda s: int(s) if len(s) <= 64 else s)
                 except (ValueError, RecursionError):
                     continue
                 if not isinstance(obj, dict):
@@ -82,19 +82,25 @@ def _read_codex_rollout_context(
 
                 if kind == "event_msg":
                     ev_type = payload.get("type")
-                    ev_turn = payload.get("turn_id")
-                    if turn_id and ev_turn:
-                        in_turn = ev_turn == turn_id
-                    if ev_type == "task_complete" and (not turn_id or ev_turn == turn_id):
+                    raw_ev_turn = payload.get("turn_id")
+                    has_ev_turn = raw_ev_turn is not None and raw_ev_turn != ""
+                    ev_turn_matches = isinstance(raw_ev_turn, str) and raw_ev_turn == turn_id
+                    if turn_id and has_ev_turn:
+                        in_turn = ev_turn_matches
+                    if ev_type == "task_complete" and (
+                        not turn_id or (ev_turn_matches if has_ev_turn else in_turn)
+                    ):
                         msg = payload.get("last_agent_message")
                         if isinstance(msg, str) and msg.strip():
                             last_message = msg
                     continue
 
                 if kind == "response_item" and payload.get("type") == "message":
-                    item_turn = payload.get("turn_id")
-                    if turn_id and item_turn and item_turn != turn_id:
-                        continue
+                    raw_item_turn = payload.get("turn_id")
+                    has_item_turn = raw_item_turn is not None and raw_item_turn != ""
+                    if turn_id and has_item_turn:
+                        if not (isinstance(raw_item_turn, str) and raw_item_turn == turn_id):
+                            continue
                     if in_turn and payload.get("role") == "assistant":
                         text = _extract_content_text(payload.get("content"))
                         if text.strip():

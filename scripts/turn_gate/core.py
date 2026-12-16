@@ -312,8 +312,10 @@ def _classify_rollout_lifecycle_line(
     if max_decode_bytes is not None and len(line) > max_decode_bytes:
         return "unknown"
     try:
-        obj = json.loads(line.decode("utf-8"), parse_int=lambda _s: None)
-    except (UnicodeDecodeError, ValueError, RecursionError):
+        obj = json.loads(line.decode("utf-8"), parse_int=lambda s: int(s) if len(s) <= 64 else s)
+    except RecursionError:
+        return "unknown"
+    except (UnicodeDecodeError, ValueError):
         return None
     if not isinstance(obj, dict) or obj.get("type") != "event_msg":
         return None

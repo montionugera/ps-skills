@@ -1341,7 +1341,7 @@ def test_mixed_corrupt_compaction_deep_nesting_and_parent_transcript_isolation(t
     assert out_parent == {}
     nest_rows = _read_events(ev_nest)
     assert nest_rows[-1]["active_session_children"] == 1
-    assert nest_rows[-1]["child_rollout_scan_incomplete"] is False
+    assert nest_rows[-1]["child_rollout_scan_incomplete"] is True
 
     proc_nest = subprocess.run(
         [
@@ -1359,10 +1359,95 @@ def test_mixed_corrupt_compaction_deep_nesting_and_parent_transcript_isolation(t
     )
     assert proc_nest.returncode == 0, proc_nest.stderr
     codex_nest = json.loads(proc_nest.stdout)["providers"]["codex"]
-    assert codex_nest["active_session_children_total"] == 1
+    assert codex_nest["active_session_children_total"] == "N/A"
     assert codex_nest["compaction_source_proven"] is False
 
-    # 3. Parent Stop omitting model/effort with transcript_path containing a 5,000-digit integer
+    # 3. Exhausted decode on later terminal/restart event MUST NOT fall through to older lifecycle state
+    #    (a) task_started -> deep-nested task_complete + healthy sibling -> hook counts 1 (incomplete=True), rollup N/A
+    deep_aux = "[" * 20000 + "1" + "]" * 20000
+    deep_term_rollout = tmp_path / "deep-term.jsonl"
+    deep_term_rollout.write_text(
+        '{"type":"event_msg","payload":{"type":"task_started","turn_id":"t-1"}}\n'
+        f'{{"type":"event_msg","payload":{{"type":"task_complete","turn_id":"t-1","aux":{deep_aux}}}}}\n',
+        encoding="utf-8",
+    )
+    db_deep_term = _make_state_db(
+        tmp_path / "deep-term.sqlite",
+        threads=[
+            ("p-dt", 0, "gpt-6.3-astra", "high", ""),
+            ("c-dt", 0, "gpt-6.3-astra", "high", str(deep_term_rollout)),
+            ("c-ok", 0, "gpt-6.3-astra", "high", str(healthy_sib)),
+        ],
+        edges=[("p-dt", "c-dt", "open"), ("p-dt", "c-ok", "open")],
+    )
+    ev_dt = tmp_path / "ev-dt.jsonl"
+    _, out_dt = _run_codex_gate(
+        {
+            "session_id": "p-dt",
+            "turn_id": "t-p",
+            "stop_hook_active": False,
+            "last_assistant_message": "Parent done.",
+        },
+        state_db=db_deep_term,
+        events_path=ev_dt,
+        mode="log_only",
+    )
+    assert out_dt == {}
+    dt_rows = _read_events(ev_dt)
+    assert dt_rows[-1]["active_session_children"] == 1
+    assert dt_rows[-1]["child_rollout_scan_incomplete"] is True
+    assert dt_rows[-1]["would_block"] is True
+    proc_dt = subprocess.run(
+        [str(rollup_bin), "--events", str(ev_dt), "--codex-state-db", str(db_deep_term), "--format", "json"],
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert proc_dt.returncode == 0, proc_dt.stderr
+    assert json.loads(proc_dt.stdout)["providers"]["codex"]["active_session_children_total"] == "N/A"
+
+    #    (b) Reverse order: task_complete -> deep-nested task_started -> incomplete=True, rollup N/A
+    deep_restart_rollout = tmp_path / "deep-restart.jsonl"
+    deep_restart_rollout.write_text(
+        '{"type":"event_msg","payload":{"type":"task_complete","turn_id":"t-1"}}\n'
+        f'{{"type":"event_msg","payload":{{"type":"task_started","turn_id":"t-2","aux":{deep_aux}}}}}\n',
+        encoding="utf-8",
+    )
+    db_deep_restart = _make_state_db(
+        tmp_path / "deep-restart.sqlite",
+        threads=[
+            ("p-dr", 0, "gpt-6.3-astra", "high", ""),
+            ("c-dr", 0, "gpt-6.3-astra", "high", str(deep_restart_rollout)),
+        ],
+        edges=[("p-dr", "c-dr", "open")],
+    )
+    ev_dr = tmp_path / "ev-dr.jsonl"
+    _, out_dr = _run_codex_gate(
+        {
+            "session_id": "p-dr",
+            "turn_id": "t-p",
+            "stop_hook_active": False,
+            "last_assistant_message": "Parent done.",
+        },
+        state_db=db_deep_restart,
+        events_path=ev_dr,
+        mode="log_only",
+    )
+    assert out_dr == {}
+    dr_rows = _read_events(ev_dr)
+    assert dr_rows[-1]["active_session_children"] == 0
+    assert dr_rows[-1]["child_rollout_scan_incomplete"] is True
+    assert dr_rows[-1]["reason_code"] == "child_rollout_scan_incomplete_fail_open"
+    proc_dr = subprocess.run(
+        [str(rollup_bin), "--events", str(ev_dr), "--codex-state-db", str(db_deep_restart), "--format", "json"],
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert proc_dr.returncode == 0, proc_dr.stderr
+    assert json.loads(proc_dr.stdout)["providers"]["codex"]["active_session_children_total"] == "N/A"
+
+    # 4. Parent Stop omitting model/effort with transcript_path containing a 5,000-digit integer
     #    must isolate transcript parsing and still enumerate the healthy active child (1).
     big_int_transcript = tmp_path / "parent-bigint.jsonl"
     big_int_transcript.write_text(
@@ -1390,4 +1475,31 @@ def test_mixed_corrupt_compaction_deep_nesting_and_parent_transcript_isolation(t
     assert big_rows[0]["would_block"] is True
     assert big_rows[0]["reason_code"] == "active_session_children"
 
+    # 5. Numeric turn_id (42) on a later turn with R0 text must NOT override evaluated turn qa-1 or "42"
+    numeric_turn_transcript = tmp_path / "parent-numeric-turn.jsonl"
+    numeric_turn_transcript.write_text(
+        '{"type":"event_msg","payload":{"type":"task_complete","turn_id":"qa-1","last_agent_message":"Finished qa-1."}}\n'
+        '{"type":"event_msg","payload":{"type":"task_started","turn_id":42}}\n'
+        '{"type":"response_item","payload":{"type":"message","role":"assistant","turn_id":42,"content":"Stopped as requested. Awaiting your approval for R0 prod deploy."}}\n'
+        '{"type":"event_msg","payload":{"type":"task_complete","turn_id":42,"last_agent_message":"Stopped as requested. Awaiting your approval for R0 prod deploy."}}\n',
+        encoding="utf-8",
+    )
+    for eval_turn in ("qa-1", "42"):
+        ev_num = tmp_path / f"ev-num-{eval_turn}.jsonl"
+        _, out_num = _run_codex_gate(
+            {
+                "session_id": "p-nest",
+                "turn_id": eval_turn,
+                "stop_hook_active": False,
+                "transcript_path": str(numeric_turn_transcript),
+            },
+            state_db=db_nest,
+            events_path=ev_num,
+            mode="log_only",
+        )
+        assert out_num == {}
+        num_rows = _read_events(ev_num)
+        assert num_rows[-1]["active_session_children"] == 1
+        assert num_rows[-1]["would_block"] is True
+        assert num_rows[-1]["reason_code"] == "active_session_children"
 
