@@ -785,6 +785,123 @@ def test_dense_token_count_and_oversized_json_stay_under_50ms_and_isolate_invali
     assert mix_payload["providers"]["codex"]["aios_or_trust_error_count"] == 1
 
 
+def test_rollup_overlong_path_outsize_int_corrupt_utf8_and_utf16_sqlite(tmp_path: Path) -> None:
+    rollup_bin = REPO_ROOT / "bin" / "turn-gate-rollup"
+
+    # 1. Overlong 256-byte path component with child Stop -> exit 0, compaction unproven
+    overlong_path = str(tmp_path / ("a" * 256))
+    db_long = _make_state_db(
+        tmp_path / "overlong.sqlite",
+        threads=[("c-long", 0, "gpt-6.3-astra", "high", overlong_path)],
+        edges=[],
+    )
+    events_long = tmp_path / "long-events.jsonl"
+    _run_codex_gate(
+        {"session_id": "c-long", "turn_id": "t-long", "stop_hook_active": False, "last_assistant_message": "Done."},
+        state_db=db_long,
+        events_path=events_long,
+        mode="log_only",
+    )
+    proc_long = subprocess.run(
+        [str(rollup_bin), "--events", str(events_long), "--codex-state-db", str(db_long), "--format", "json"],
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert proc_long.returncode == 0, proc_long.stderr
+    assert json.loads(proc_long.stdout)["providers"]["codex"]["compaction_source_proven"] is False
+
+    # 2. 5000-digit integer in task_complete closes active start AND does not crash rollup CLI
+    outsize_rollout = tmp_path / "outsize-int.jsonl"
+    outsize_rollout.write_text(
+        '{"type":"event_msg","payload":{"type":"task_started","turn_id":"t-big-int"}}\n'
+        + '{"type":"event_msg","payload":{"type":"task_complete","turn_id":"t-big-int","n":'
+        + ("9" * 5000)
+        + "}}\n",
+        encoding="utf-8",
+    )
+    assert core.inspect_codex_child_rollout(outsize_rollout) == "inactive"
+    db_int = _make_state_db(
+        tmp_path / "outsize-int.sqlite",
+        threads=[("c-int", 0, "gpt-6.3-astra", "high", str(outsize_rollout))],
+        edges=[],
+    )
+    events_int = tmp_path / "int-events.jsonl"
+    _run_codex_gate(
+        {"session_id": "c-int", "turn_id": "t-big-int", "stop_hook_active": False, "last_assistant_message": "Done."},
+        state_db=db_int,
+        events_path=events_int,
+        mode="log_only",
+    )
+    proc_int = subprocess.run(
+        [str(rollup_bin), "--events", str(events_int), "--codex-state-db", str(db_int), "--format", "json"],
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert proc_int.returncode == 0, proc_int.stderr
+    assert json.loads(proc_int.stdout)["providers"]["codex"]["compaction_source_proven"] is True
+
+    # 3. Corrupt UTF-8 (0xff) in sole task_complete record is NOT accepted as compaction proof
+    bad_utf8_comp = tmp_path / "corrupt-compaction.jsonl"
+    bad_utf8_comp.write_bytes(
+        b'{"type":"event_msg","payload":{"type":"task_complete","turn_id":"qa-1","note":"\xff"}}\n'
+    )
+    db_utf8 = _make_state_db(
+        tmp_path / "utf8-comp.sqlite",
+        threads=[("c-utf8", 0, "gpt-6.3-astra", "high", str(bad_utf8_comp))],
+        edges=[],
+    )
+    events_utf8 = tmp_path / "utf8-events.jsonl"
+    _run_codex_gate(
+        {"session_id": "c-utf8", "turn_id": "qa-1", "stop_hook_active": False, "last_assistant_message": "Done."},
+        state_db=db_utf8,
+        events_path=events_utf8,
+        mode="log_only",
+    )
+    proc_utf8 = subprocess.run(
+        [str(rollup_bin), "--events", str(events_utf8), "--codex-state-db", str(db_utf8), "--format", "json"],
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert proc_utf8.returncode == 0, proc_utf8.stderr
+    assert json.loads(proc_utf8.stdout)["providers"]["codex"]["compaction_source_proven"] is False
+
+    # 4. UTF-16LE SQLite DB still counts valid active child in both hook and rollup
+    active_rollout = _write_child_rollout(
+        tmp_path / "utf16-active.jsonl",
+        [{"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-16"}}],
+    )
+    db_utf16 = tmp_path / "utf16.sqlite"
+    with contextlib.closing(sqlite3.connect(db_utf16)) as conn:
+        conn.execute("PRAGMA encoding = 'UTF-16le'")
+        conn.execute(
+            "CREATE TABLE threads (id TEXT PRIMARY KEY, archived INTEGER NOT NULL DEFAULT 0, model TEXT, reasoning_effort TEXT, rollout_path TEXT)"
+        )
+        conn.execute(
+            "CREATE TABLE thread_spawn_edges (parent_thread_id TEXT NOT NULL, child_thread_id TEXT NOT NULL PRIMARY KEY, status TEXT NOT NULL)"
+        )
+        conn.execute("INSERT INTO threads VALUES ('p-16', 0, 'gpt-6.3-astra', 'high', '')")
+        conn.execute(
+            "INSERT INTO threads VALUES ('c-16', 0, 'gpt-6.3-astra', 'high', ?)",
+            (str(active_rollout),),
+        )
+        conn.execute("INSERT INTO thread_spawn_edges VALUES ('p-16', 'c-16', 'open')")
+        conn.commit()
+    cnt_16, err_16 = core.query_active_session_children(db_utf16, "p-16")
+    assert cnt_16 == 1
+    assert err_16 is None
+    proc_16 = subprocess.run(
+        [str(rollup_bin), "--events", str(events_utf8), "--codex-state-db", str(db_utf16), "--format", "json"],
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert proc_16.returncode == 0, proc_16.stderr
+    assert json.loads(proc_16.stdout)["providers"]["codex"]["active_session_children_total"] == 1
+
+
 def test_aios_coexecution_preserves_aios_block_and_fails_open_on_adapter_error(tmp_path: Path) -> None:
     """Verify co-execution contract with codex_local_stop.py and hooks.json slot ordering."""
     # 1. hooks.json append preserves index 0 (graft) and index 1 (codex_local_stop.py)

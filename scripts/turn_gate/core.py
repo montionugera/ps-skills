@@ -249,12 +249,16 @@ def _open_sqlite_readonly(db_path: Path, timeout: float = 1.0) -> sqlite3.Connec
 
 
 def decode_sqlite_text_path(col_type: Any, raw_blob: Any) -> str | None:
-    """Strictly decode a SQLite TEXT column fetched via (typeof(col), CAST(col AS BLOB)).
+    """Strictly decode a SQLite TEXT column fetched with text_factory=bytes.
 
     Rejects BLOBs, NULLs, non-text types, and invalid UTF-8 byte sequences per row
     so one corrupt row never aborts fetchall() for healthy sibling rows.
     """
-    if col_type != "text":
+    if isinstance(col_type, bytes):
+        col_type_str = col_type.decode("ascii", errors="ignore")
+    else:
+        col_type_str = str(col_type or "")
+    if col_type_str != "text":
         return None
     if isinstance(raw_blob, memoryview):
         raw_blob = raw_blob.tobytes()
@@ -308,7 +312,7 @@ def _classify_rollout_lifecycle_line(
     if max_decode_bytes is not None and len(line) > max_decode_bytes:
         return "unknown"
     try:
-        obj = json.loads(line.decode("utf-8"))
+        obj = json.loads(line.decode("utf-8"), parse_int=lambda _s: None)
     except (UnicodeDecodeError, ValueError):
         return None
     if not isinstance(obj, dict) or obj.get("type") != "event_msg":
@@ -493,9 +497,10 @@ def query_active_session_children(
         if not path.is_file():
             return 0, "state_db_missing"
         with contextlib.closing(_open_sqlite_readonly(path)) as conn:
+            conn.text_factory = bytes
             rows = conn.execute(
                 """
-                SELECT typeof(t.rollout_path), CAST(t.rollout_path AS BLOB)
+                SELECT typeof(t.rollout_path), t.rollout_path
                 FROM thread_spawn_edges e
                 JOIN threads t ON t.id = e.child_thread_id
                 WHERE e.parent_thread_id = ?

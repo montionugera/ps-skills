@@ -194,9 +194,10 @@ def query_codex_active_children_total(
         if not path.is_file():
             return "N/A"
         with contextlib.closing(_open_sqlite_readonly(path)) as conn:
+            conn.text_factory = bytes
             rows = conn.execute(
                 """
-                SELECT typeof(child.rollout_path), CAST(child.rollout_path AS BLOB)
+                SELECT typeof(child.rollout_path), child.rollout_path
                 FROM thread_spawn_edges e
                 JOIN threads child ON child.id = e.child_thread_id
                 JOIN threads parent ON parent.id = e.parent_thread_id
@@ -255,36 +256,41 @@ def _inspect_codex_compaction_records(
     rollout_paths: dict[str, Path] = {}
     try:
         with contextlib.closing(_open_sqlite_readonly(db_path)) as conn:
+            conn.text_factory = bytes
             placeholders = ",".join("?" for _ in session_ids)
             rows = conn.execute(
-                f"SELECT id, typeof(rollout_path), CAST(rollout_path AS BLOB) FROM threads WHERE id IN ({placeholders})",
+                f"SELECT id, typeof(rollout_path), rollout_path FROM threads WHERE id IN ({placeholders})",
                 session_ids,
             ).fetchall()
             for row in rows:
                 sid_raw, col_type, raw_blob = row
+                sid_str = sid_raw.decode("utf-8", errors="ignore") if isinstance(sid_raw, bytes) else str(sid_raw or "")
                 decoded = core.decode_sqlite_text_path(col_type, raw_blob)
                 resolved = core.safe_resolve_rollout_path(decoded)
-                if sid_raw and resolved is not None:
-                    rollout_paths[str(sid_raw)] = resolved
+                if sid_str and resolved is not None:
+                    rollout_paths[sid_str] = resolved
     except (sqlite3.Error, OSError, RuntimeError, ValueError, TypeError):
         return False, set(), "N/A"
 
     compaction_turns: set[tuple[str, str]] = set()
     for sid, expected_turns in evaluated_turns_by_session.items():
         rpath = rollout_paths.get(sid)
-        if rpath is None or not rpath.is_file():
+        if rpath is None:
             return False, set(), "N/A"
 
         verified_turn_ids: set[str] = set()
         saw_turn_schema = False
         try:
-            with rpath.open("r", encoding="utf-8", errors="replace") as fh:
-                for line in fh:
-                    if not line.strip():
+            if not rpath.is_file():
+                return False, set(), "N/A"
+            with rpath.open("rb") as fh:
+                for raw_line in fh:
+                    stripped = raw_line.strip()
+                    if not stripped:
                         continue
                     try:
-                        obj = json.loads(line)
-                    except json.JSONDecodeError:
+                        obj = json.loads(stripped.decode("utf-8"), parse_int=lambda _s: None)
+                    except (UnicodeDecodeError, ValueError):
                         continue
                     if not isinstance(obj, dict):
                         continue
