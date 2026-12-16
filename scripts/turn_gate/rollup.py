@@ -290,8 +290,9 @@ def _inspect_codex_compaction_records(
                         continue
                     try:
                         obj = json.loads(stripped.decode("utf-8"), parse_int=lambda _s: None)
-                    except (UnicodeDecodeError, ValueError):
-                        continue
+                    except (UnicodeDecodeError, ValueError, RecursionError):
+                        # Any undecodable record could conceal a compaction marker for an evaluated turn.
+                        return False, set(), "N/A"
                     if not isinstance(obj, dict):
                         continue
                     top_type = str(obj.get("type") or "").lower()

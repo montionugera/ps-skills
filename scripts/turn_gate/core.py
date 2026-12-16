@@ -313,7 +313,7 @@ def _classify_rollout_lifecycle_line(
         return "unknown"
     try:
         obj = json.loads(line.decode("utf-8"), parse_int=lambda _s: None)
-    except (UnicodeDecodeError, ValueError):
+    except (UnicodeDecodeError, ValueError, RecursionError):
         return None
     if not isinstance(obj, dict) or obj.get("type") != "event_msg":
         return None

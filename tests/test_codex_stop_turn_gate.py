@@ -1244,3 +1244,150 @@ def test_claude_invalid_mode_env_and_corrupt_transcript_fail_open(tmp_path: Path
     assert rows[-1]["provider"] == "claude"
     assert rows[-1]["reason_code"] == "adapter_error_fail_open"
 
+
+def test_mixed_corrupt_compaction_deep_nesting_and_parent_transcript_isolation(tmp_path: Path) -> None:
+    rollup_bin = REPO_ROOT / "bin" / "turn-gate-rollup"
+
+    # 1. Mixed compaction evidence: corrupt UTF-8 0xff in contextcompaction marker + valid task_complete
+    #    must report unknown compaction coverage (proven=False, excluded="N/A", user_turns="N/A").
+    mixed_rollout = tmp_path / "mixed-compaction.jsonl"
+    mixed_rollout.write_bytes(
+        b'{"type":"event_msg","payload":{"type":"contextcompaction","turn_id":"qa-1","note":"bad\xffbyte"}}\n'
+        b'{"type":"event_msg","payload":{"type":"task_complete","turn_id":"qa-1"}}\n'
+    )
+    db_mixed = _make_state_db(
+        tmp_path / "mixed.sqlite",
+        threads=[("s-mixed", 0, "gpt-6.3-astra", "high", str(mixed_rollout))],
+        edges=[],
+    )
+    ev_mixed = tmp_path / "ev-mixed.jsonl"
+    _, out_m = _run_codex_gate(
+        {
+            "session_id": "s-mixed",
+            "turn_id": "qa-1",
+            "stop_hook_active": False,
+            "last_assistant_message": "Done.",
+        },
+        state_db=db_mixed,
+        events_path=ev_mixed,
+        mode="log_only",
+    )
+    assert out_m == {}
+    proc_mixed = subprocess.run(
+        [
+            str(rollup_bin),
+            "--events",
+            str(ev_mixed),
+            "--codex-state-db",
+            str(db_mixed),
+            "--format",
+            "json",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert proc_mixed.returncode == 0, proc_mixed.stderr
+    codex_mixed = json.loads(proc_mixed.stdout)["providers"]["codex"]
+    assert codex_mixed["compaction_source_proven"] is False
+    assert codex_mixed["denominators"]["compaction_turns_excluded"] == "N/A"
+    assert codex_mixed["denominators"]["non_compaction_user_turns"] == "N/A"
+
+    # 2. Deeply nested JSON (20,000 nested arrays) in child rollout + healthy active sibling
+    #    must exit 0 in both CLIs, preserve healthy sibling count (1), and mark compaction proof unknown.
+    nested_rollout = tmp_path / "nested-child.jsonl"
+    nested_payload = "[" * 20000 + '"task_started"' + "]" * 20000
+    nested_rollout.write_text(
+        f'{{"type":"event_msg","payload":{{"type":{nested_payload},"turn_id":"t-nest"}}}}\n',
+        encoding="utf-8",
+    )
+    healthy_sib = _write_child_rollout(
+        tmp_path / "healthy-sib-nest.jsonl",
+        [{"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t-ok"}}],
+    )
+    db_nest = _make_state_db(
+        tmp_path / "nested.sqlite",
+        threads=[
+            ("p-nest", 0, "gpt-6.3-astra", "high", str(tmp_path / "p-nest.jsonl")),
+            ("c-nest", 0, "gpt-6.3-astra", "high", str(nested_rollout)),
+            ("c-ok", 0, "gpt-6.3-astra", "high", str(healthy_sib)),
+        ],
+        edges=[("p-nest", "c-nest", "open"), ("p-nest", "c-ok", "open")],
+    )
+    ev_nest = tmp_path / "ev-nest.jsonl"
+    _, out_child = _run_codex_gate(
+        {
+            "session_id": "c-nest",
+            "turn_id": "t-nest",
+            "stop_hook_active": False,
+            "last_assistant_message": "Child done.",
+        },
+        state_db=db_nest,
+        events_path=ev_nest,
+        mode="log_only",
+    )
+    assert out_child == {}
+    _, out_parent = _run_codex_gate(
+        {
+            "session_id": "p-nest",
+            "turn_id": "t-p",
+            "stop_hook_active": False,
+            "last_assistant_message": "Parent done.",
+        },
+        state_db=db_nest,
+        events_path=ev_nest,
+        mode="log_only",
+    )
+    assert out_parent == {}
+    nest_rows = _read_events(ev_nest)
+    assert nest_rows[-1]["active_session_children"] == 1
+    assert nest_rows[-1]["child_rollout_scan_incomplete"] is False
+
+    proc_nest = subprocess.run(
+        [
+            str(rollup_bin),
+            "--events",
+            str(ev_nest),
+            "--codex-state-db",
+            str(db_nest),
+            "--format",
+            "json",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert proc_nest.returncode == 0, proc_nest.stderr
+    codex_nest = json.loads(proc_nest.stdout)["providers"]["codex"]
+    assert codex_nest["active_session_children_total"] == 1
+    assert codex_nest["compaction_source_proven"] is False
+
+    # 3. Parent Stop omitting model/effort with transcript_path containing a 5,000-digit integer
+    #    must isolate transcript parsing and still enumerate the healthy active child (1).
+    big_int_transcript = tmp_path / "parent-bigint.jsonl"
+    big_int_transcript.write_text(
+        '{"type":"event_msg","payload":{"type":"task_complete","turn_id":"t-big","huge":'
+        + ("9" * 5000)
+        + ',"last_agent_message":"Finished cleanly."}}\n',
+        encoding="utf-8",
+    )
+    ev_big = tmp_path / "ev-bigint.jsonl"
+    _, out_big = _run_codex_gate(
+        {
+            "session_id": "p-nest",
+            "turn_id": "t-big",
+            "stop_hook_active": False,
+            "transcript_path": str(big_int_transcript),
+        },
+        state_db=db_nest,
+        events_path=ev_big,
+        mode="log_only",
+    )
+    assert out_big == {}
+    big_rows = _read_events(ev_big)
+    assert len(big_rows) == 1
+    assert big_rows[0]["active_session_children"] == 1
+    assert big_rows[0]["would_block"] is True
+    assert big_rows[0]["reason_code"] == "active_session_children"
+
+
