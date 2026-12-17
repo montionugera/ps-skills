@@ -1503,3 +1503,62 @@ def test_mixed_corrupt_compaction_deep_nesting_and_parent_transcript_isolation(t
         assert num_rows[-1]["would_block"] is True
         assert num_rows[-1]["reason_code"] == "active_session_children"
 
+
+def test_dense_near_limit_records_across_multiple_children_respect_scan_deadline(tmp_path: Path) -> None:
+    """FF-20261216-0c2d65bad3d5: dense near-512KiB integer arrays across multiple children stay <50ms."""
+    def _tok(n: int) -> str:
+        return json.dumps(
+            {"type": "event_msg", "payload": {"type": "token_count", "note": "task_complete", "aux": [0] * n}},
+            separators=(",", ":"),
+        )
+
+    start = json.dumps({"type": "event_msg", "payload": {"type": "task_started", "turn_id": "t1"}}, separators=(",", ":"))
+    filler = json.dumps({"type": "response_item", "payload": {"text": "x" * 327671}}, separators=(",", ":"))
+
+    c1 = tmp_path / "child-dense-1.jsonl"
+    c2 = tmp_path / "child-dense-2.jsonl"
+    c1.write_text("\n".join([start, _tok(257001), _tok(117001)]) + "\n", encoding="utf-8")
+    c2.write_text("\n".join([start, _tok(258001), _tok(258001), filler]) + "\n", encoding="utf-8")
+
+    db = _make_state_db(
+        tmp_path / "dense_multi.sqlite",
+        threads=[
+            ("p-dense", 0, "gpt-5.4", "medium", ""),
+            ("c1", 0, "gpt-5.4", "medium", str(c1)),
+            ("c2", 0, "gpt-5.4", "medium", str(c2)),
+        ],
+        edges=[("p-dense", "c1", "open"), ("p-dense", "c2", "open")],
+    )
+
+    for _ in range(3):
+        t0 = time.monotonic()
+        active, err = core.query_active_session_children(db, "p-dense")
+        elapsed_ms = (time.monotonic() - t0) * 1000.0
+        assert elapsed_ms < 50.0, f"dense near-limit multi-child scan took {elapsed_ms:.1f}ms (budget <50ms)"
+        assert err == "child_rollout_scan_incomplete"
+        assert 0 <= active <= 1
+
+    # Unbounded scan (budget_seconds=None, used by offline rollup) still classifies both children accurately
+    active_unbounded, err_unbounded = core.query_active_session_children(db, "p-dense", budget_seconds=None)
+    assert active_unbounded == 2
+    assert err_unbounded is None
+
+    # Hook CLI surfaces child_rollout_scan_incomplete=True
+    ev = tmp_path / "ev-dense-multi.jsonl"
+    _, out = _run_codex_gate(
+        {"session_id": "p-dense", "turn_id": "t-dense", "stop_hook_active": False, "last_assistant_message": "Done."},
+        state_db=db,
+        events_path=ev,
+        mode="log_only",
+    )
+    assert out == {}
+    rows = _read_events(ev)
+    assert len(rows) == 1
+    assert rows[0]["child_rollout_scan_incomplete"] is True
+
+    # Already-exhausted deadline before single-line / tail / first_part decodes returns unknown immediately
+    tiny = tmp_path / "tiny-active.jsonl"
+    tiny.write_text(start + "\n", encoding="utf-8")
+    assert core.inspect_codex_child_rollout(tiny, deadline_monotonic=time.monotonic() - 1.0) == "unknown"
+
+
