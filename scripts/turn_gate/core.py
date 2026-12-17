@@ -28,6 +28,7 @@ _ROLLOUT_INITIAL_CHUNK_BYTES = 65536
 _ROLLOUT_MAX_CHUNK_BYTES = 1024 * 1024
 _ROLLOUT_MAX_SCAN_BYTES = 8 * 1024 * 1024
 _ROLLOUT_MAX_DECODE_LINE_BYTES = 512 * 1024
+_ROLLOUT_DECODE_SECONDS_PER_BYTE = 5e-8
 _CHILD_START_EVENTS = frozenset({"task_started"})
 _CHILD_TERMINAL_EVENTS = frozenset({"task_complete", "turn_aborted"})
 VALID_MODES = ("log_only", "enforce")
@@ -295,6 +296,7 @@ def _classify_rollout_lifecycle_line(
     line: bytes,
     *,
     max_decode_bytes: int | None = _ROLLOUT_MAX_DECODE_LINE_BYTES,
+    deadline_monotonic: float | None = None,
 ) -> str | None:
     """Return 'active', 'inactive', 'unknown', or None for a single complete JSONL record."""
     if not line or not line.startswith(b"{"):
@@ -311,24 +313,32 @@ def _classify_rollout_lifecycle_line(
         return None
     if max_decode_bytes is not None and len(line) > max_decode_bytes:
         return "unknown"
+    if deadline_monotonic is not None:
+        remaining = deadline_monotonic - time.monotonic()
+        if remaining <= 0.0 or remaining < (len(line) * _ROLLOUT_DECODE_SECONDS_PER_BYTE):
+            return "unknown"
     try:
         obj = json.loads(line.decode("utf-8"), parse_int=lambda s: int(s) if len(s) <= 64 else s)
     except RecursionError:
         return "unknown"
     except (UnicodeDecodeError, ValueError):
+        if deadline_monotonic is not None and time.monotonic() >= deadline_monotonic:
+            return "unknown"
         return None
-    if not isinstance(obj, dict) or obj.get("type") != "event_msg":
-        return None
-    payload = obj.get("payload")
-    if not isinstance(payload, dict):
-        return None
-    ev_type = payload.get("type")
-    if not isinstance(ev_type, str):
-        return None
-    if ev_type in _CHILD_TERMINAL_EVENTS:
-        return "inactive"
-    if ev_type in _CHILD_START_EVENTS:
-        return "active"
+    verdict: str | None = None
+    if isinstance(obj, dict) and obj.get("type") == "event_msg":
+        payload = obj.get("payload")
+        if isinstance(payload, dict):
+            ev_type = payload.get("type")
+            if isinstance(ev_type, str):
+                if ev_type in _CHILD_TERMINAL_EVENTS:
+                    verdict = "inactive"
+                elif ev_type in _CHILD_START_EVENTS:
+                    verdict = "active"
+    if verdict is not None:
+        return verdict
+    if deadline_monotonic is not None and time.monotonic() >= deadline_monotonic:
+        return "unknown"
     return None
 
 
@@ -395,9 +405,15 @@ def inspect_codex_child_rollout(
                 if nl == -1:
                     carry_parts.append(chunk)
                     if pos == 0:
+                        if deadline_monotonic is not None and time.monotonic() >= deadline_monotonic:
+                            return "unknown"
                         full_line = b"".join(reversed(carry_parts)).strip()
                         carry_parts.clear()
-                        verdict = _classify_rollout_lifecycle_line(full_line, max_decode_bytes=max_decode)
+                        verdict = _classify_rollout_lifecycle_line(
+                            full_line,
+                            max_decode_bytes=max_decode,
+                            deadline_monotonic=deadline_monotonic,
+                        )
                         if verdict is not None:
                             return verdict
                     continue
@@ -410,7 +426,13 @@ def inspect_codex_child_rollout(
                 else:
                     tail_line = last_part.strip()
                 if tail_line:
-                    verdict = _classify_rollout_lifecycle_line(tail_line, max_decode_bytes=max_decode)
+                    if deadline_monotonic is not None and time.monotonic() >= deadline_monotonic:
+                        return "unknown"
+                    verdict = _classify_rollout_lifecycle_line(
+                        tail_line,
+                        max_decode_bytes=max_decode,
+                        deadline_monotonic=deadline_monotonic,
+                    )
                     if verdict is not None:
                         return verdict
 
@@ -435,13 +457,20 @@ def inspect_codex_child_rollout(
                             verdict = _classify_rollout_lifecycle_line(
                                 raw_line.strip(),
                                 max_decode_bytes=max_decode,
+                                deadline_monotonic=deadline_monotonic,
                             )
                             if verdict is not None:
                                 return verdict
 
                 first_part = chunk[:first_nl]
                 if pos == 0:
-                    verdict = _classify_rollout_lifecycle_line(first_part.strip(), max_decode_bytes=max_decode)
+                    if deadline_monotonic is not None and time.monotonic() >= deadline_monotonic:
+                        return "unknown"
+                    verdict = _classify_rollout_lifecycle_line(
+                        first_part.strip(),
+                        max_decode_bytes=max_decode,
+                        deadline_monotonic=deadline_monotonic,
+                    )
                     if verdict is not None:
                         return verdict
                 else:
@@ -494,6 +523,7 @@ def query_active_session_children(
     """
     if not session_id:
         return 0, None
+    deadline = (time.monotonic() + budget_seconds) if budget_seconds is not None else None
     try:
         path = db_path.expanduser()
         if not path.is_file():
@@ -514,7 +544,6 @@ def query_active_session_children(
     except (sqlite3.Error, OSError, RuntimeError, ValueError, TypeError):
         return 0, "state_db_error"
 
-    deadline = (time.monotonic() + budget_seconds) if budget_seconds is not None else None
     active = 0
     unknown = 0
     for idx, (col_type, raw_blob) in enumerate(rows):
